@@ -1,8 +1,8 @@
 import CustomSelect from '../components/CustomSelect';
-import React, { useState, useEffect } from 'react';
-import { getMeetings, createMeeting, bulkScheduleMeetings, updateMeetingStatus, getPlans, getProjects, notifyMeeting, notifyRequirements, rescheduleMeeting, getStakeholders, getAttendance, markAttendance, getMeetingFeedback, submitMeetingFeedback, getResourceMappings, getSudDocuments, getResults, connectJiraAccount, getJiraProjects, getJiraTickets, importJiraTicketsToSchedule, getPlanTopicOptions } from '../api/api';
+import React, { useState, useEffect, useMemo } from 'react';
+import { getMeetingIntelligence, downloadMeetingReport, getMeetings, createMeeting, bulkScheduleMeetings, updateMeetingStatus, getPlans, getProjects, notifyMeeting, notifyRequirements, rescheduleMeeting, getStakeholders, getAttendance, markAttendance, getMeetingFeedback, submitMeetingFeedback, getResourceMappings, getSudDocuments, getResults, connectJiraAccount, getJiraProjects, getJiraTickets, importJiraTicketsToSchedule, getPlanTopicOptions } from '../api/api';
 import Loader from '../components/Loader';
-import { Calendar, Bell, CheckCircle, ClipboardList, Clock, Star, UploadCloud, File, X, Download, Link as LinkIcon, RefreshCw, Layers, CheckSquare, ExternalLink, ShieldCheck, Eye, EyeOff } from 'lucide-react';
+import { Calendar, Bell, CheckCircle, ClipboardList, Clock, Star, UploadCloud, File, X, Download, Link as LinkIcon, RefreshCw, Layers, CheckSquare, ExternalLink, ShieldCheck, Eye, EyeOff, Video, FileText, Bot, Sparkles, HelpCircle, MessageSquare } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useOperations } from '../context/OperationsContext';
 import * as XLSX from 'xlsx-js-style';
@@ -37,8 +37,8 @@ const MultiSelectDropdown = ({ options, selected, onChange, label, placeholder, 
         <svg className="w-4 h-4 text-secondary-text" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7"></path></svg>
       </div>
       {isOpen && (
-        <div 
-          className="absolute z-10 mt-1 w-full bg-light-background border border-light-border rounded-md shadow-lg overflow-y-auto"
+        <div
+          className="absolute z-30 mt-1 w-full bg-light-background border border-light-border rounded-md shadow-lg overflow-y-auto"
           style={{ maxHeight: `${(visibleCount * 32) + ((visibleCount - 1) * 4) + 16}px` }}
         >
           {options.length === 0 ? (
@@ -85,23 +85,52 @@ const SchedulePage = () => {
   const [knowledgeGivers, setKnowledgeGivers] = useState([]);
   const [selectedStakeholders, setSelectedStakeholders] = useState([]);
   const [selectedOrganizers, setSelectedOrganizers] = useState([]);
-  
+
   // Specific Requirement Email Recipients
   const [selectedSudRecipients, setSelectedSudRecipients] = useState([]);
   const [shadowMappings, setShadowMappings] = useState([{ organizerId: '', participantIds: [] }]);
   const [selectedLeadRecipients, setSelectedLeadRecipients] = useState([]);
   const [selectedFinalAssessmentRecipients, setSelectedFinalAssessmentRecipients] = useState([]);
+  const [selectedRktRecipients, setSelectedRktRecipients] = useState([]);
+  const [selectedRktEvaluators, setSelectedRktEvaluators] = useState([]);
+  const [rktMeetingLink, setRktMeetingLink] = useState('');
+  const [rktScheduledAt, setRktScheduledAt] = useState('');
   const [activeGlobalTab, setActiveGlobalTab] = useState('KA');
+
+  // Meeting Link Option states (Same as Excel: Single Link for All Days vs Different Link for Each Day)
+  const [meetingLinkOption, setMeetingLinkOption] = useState('Single Link for All Days');
+  const [dailyMeetingLinks, setDailyMeetingLinks] = useState({});
+  const [planDays, setPlanDays] = useState(['Day 1', 'Day 2', 'Day 3']);
+
+  const [rktMeetingLinkOption, setRktMeetingLinkOption] = useState('Single Link for All Days');
+  const [rktDailyMeetingLinks, setRktDailyMeetingLinks] = useState({});
+  const [rktDays, setRktDays] = useState(['Reverse KT - Day 1', 'Reverse KT - Day 2']);
 
   // Computed requirement flags
   const [isSudMandatory, setIsSudMandatory] = useState(false);
   const [isFinalAssessmentMandatory, setIsFinalAssessmentMandatory] = useState(false);
+  const [isReverseKt, setIsReverseKt] = useState(false);
   const [isShadowResourcing, setIsShadowResourcing] = useState(false);
   const [isLeadResourcing, setIsLeadResourcing] = useState(false);
-  const [leadResourcingEntryCriteria, setLeadResourcingEntryCriteria] = useState('Only participants who have completed the Shadow Resourcing phase for this plan are eligible to be selected for Lead Resourcing.');
+  const [leadResourcingEntryCriteria, setLeadResourcingEntryCriteria] = useState('Only participants who have completed the Shadow Support phase for this plan are eligible to be selected for Lead Support.');
   const [shadowResourcingEntryCriteria, setShadowResourcingEntryCriteria] = useState('Only participants who have submitted SUD documents and scored above 80% in the Final Assessment are eligible.');
   const [mappedShadowResources, setMappedShadowResources] = useState([]);
-  
+
+  const [phaseCriteria, setPhaseCriteria] = useState({
+    ka: { title: 'Knowledge Acquisition', entry: [], exit: [] },
+    reverse_kt: { title: 'Reverse KT', entry: [], exit: [] },
+    shadow_resourcing: { title: 'Shadow Support', entry: [], exit: [] },
+    lead_resourcing: { title: 'Lead Support', entry: [], exit: [] }
+  });
+
+  const getCurrentPhaseCriteria = () => {
+    let key = 'ka';
+    if (activeGlobalTab === 'RKT') key = 'reverse_kt';
+    else if (activeGlobalTab === 'SR') key = 'shadow_resourcing';
+    else if (activeGlobalTab === 'LR') key = 'lead_resourcing';
+    return phaseCriteria[key] || { title: '', entry: [], exit: [] };
+  };
+
   const [sudDocs, setSudDocs] = useState([]);
   const [assessmentResults, setAssessmentResults] = useState([]);
   const [isForcePushEnabled, setIsForcePushEnabled] = useState(false);
@@ -110,7 +139,7 @@ const SchedulePage = () => {
 
   const getAllowedSROrganizers = () => {
     if (!formData.plan_id) return [];
-    
+
     const planMeetings = meetings.filter(m => m.plan_id === parseInt(formData.plan_id));
     const validIds = new Set();
     planMeetings.forEach(m => {
@@ -132,9 +161,9 @@ const SchedulePage = () => {
 
   const getAllowedSRParticipants = () => {
     if (!formData.plan_id) return [];
-    
+
     const selectedPlan = plans.find(p => p.id === parseInt(formData.plan_id));
-    
+
     const planMeetings = meetings.filter(m => m.plan_id === parseInt(formData.plan_id));
     const validIds = new Set();
     planMeetings.forEach(m => {
@@ -142,7 +171,7 @@ const SchedulePage = () => {
         m.all_stakeholder_ids.forEach(id => validIds.add(id));
       }
     });
-    
+
     const allUsers = [...knowledgeGivers, ...stakeholders];
     const seen = new Set();
     return allUsers.filter(u => {
@@ -158,7 +187,7 @@ const SchedulePage = () => {
     if (!formData.plan_id) return 0;
     const selectedPlan = plans.find(p => p.id === parseInt(formData.plan_id));
     if (!selectedPlan) return 0;
-    
+
     const project = projects.find(p => p.id === selectedPlan.project_id);
     if (!project || !project.config) return 0;
 
@@ -166,42 +195,42 @@ const SchedulePage = () => {
       const config = typeof project.config === 'string' ? JSON.parse(project.config) : project.config;
       let planConfig = selectedPlan.project_config;
       if (typeof planConfig === 'string') {
-        try { planConfig = JSON.parse(planConfig); } catch(e) {}
+        try { planConfig = JSON.parse(planConfig); } catch (e) { }
       }
-      
+
       let track = null;
       if (planConfig && planConfig._meta && planConfig._meta.trackId) {
         track = (config.tracks || []).find(t => String(t.id) === String(planConfig._meta.trackId));
       }
       if (!track) {
-        track = (config.tracks || []).find(t => 
-          selectedPlan.application_name.trim() === t.name.trim() || 
+        track = (config.tracks || []).find(t =>
+          selectedPlan.application_name.trim() === t.name.trim() ||
           selectedPlan.application_name.includes(t.name.trim())
         );
       }
 
       let activeOptions = null;
       let activeInputs = null;
-      
+
       if (track) {
-          activeOptions = track.options;
-          activeInputs = track.inputs;
-          if (track.modules && track.modules.length > 0) {
-              let module = null;
-              if (planConfig && planConfig._meta && planConfig._meta.moduleId) {
-                  module = track.modules.find(m => String(m.id) === String(planConfig._meta.moduleId));
-              }
-              if (!module) {
-                  module = track.modules.find(m => 
-                      selectedPlan.application_name.trim() === m.name.trim() || 
-                      selectedPlan.application_name.includes(m.name.trim())
-                  );
-              }
-              if (module && module.options) {
-                  activeOptions = module.options;
-                  activeInputs = module.inputs;
-              }
+        activeOptions = track.options;
+        activeInputs = track.inputs;
+        if (track.modules && track.modules.length > 0) {
+          let module = null;
+          if (planConfig && planConfig._meta && planConfig._meta.moduleId) {
+            module = track.modules.find(m => String(m.id) === String(planConfig._meta.moduleId));
           }
+          if (!module) {
+            module = track.modules.find(m =>
+              selectedPlan.application_name.trim() === m.name.trim() ||
+              selectedPlan.application_name.includes(m.name.trim())
+            );
+          }
+          if (module && module.options) {
+            activeOptions = module.options;
+            activeInputs = module.inputs;
+          }
+        }
       }
       if (activeOptions && activeOptions.lr_ticket_resolving) {
         return parseInt(activeInputs?.lr_ticket_resolving) || 0;
@@ -236,10 +265,10 @@ const SchedulePage = () => {
 
   const getAllowedLRStakeholders = () => {
     if (!formData.plan_id) return [];
-    
+
     const selectedPlan = plans.find(p => p.id === parseInt(formData.plan_id));
     if (!selectedPlan || !selectedPlan.shadow_stakeholder_ids) return [];
-    
+
     const validIds = new Set(selectedPlan.shadow_stakeholder_ids);
     return stakeholders.filter(u => validIds.has(u.id));
   };
@@ -249,10 +278,10 @@ const SchedulePage = () => {
     const eligibleParticipantIds = new Set((selectedPlan?.shadow_eligible_stakeholder_ids || []).map(Number));
     const sudSubmittedIds = new Set((selectedPlan?.sud_submitted_stakeholder_ids || []).map(Number));
     const asmtPassedIds = new Set((selectedPlan?.assessment_passed_stakeholder_ids || []).map(Number));
-    
+
     const currentSelection = shadowMappings[mappingIndex].participantIds;
     const addedIds = newParticipantIds.filter(id => !currentSelection.includes(id));
-    
+
     for (const rawId of addedIds) {
       const id = Number(rawId);
       const isParticipant = stakeholders.some(s => Number(s.id) === id);
@@ -261,16 +290,16 @@ const SchedulePage = () => {
         let reasons = [];
         if (!sudSubmittedIds.has(id)) reasons.push("SUD Document not submitted");
         if (!asmtPassedIds.has(id)) reasons.push("Final Assessment score below 80%");
-        
+
         const reasonText = reasons.length > 0 ? ` (${reasons.join(' AND ')})` : '';
-        
+
         setSchedulePopup({
           message: `${userObj?.name} does not meet the Entry Criteria for Shadow Resourcing${reasonText}.`,
           type: 'error'
         });
         return; // Prevent selection
       }
-      
+
       const alreadySelectedInAnother = shadowMappings.some((mapping, idx) => idx !== mappingIndex && mapping.participantIds.includes(id));
       if (alreadySelectedInAnother) {
         const userObj = stakeholders.find(s => Number(s.id) === id);
@@ -281,7 +310,7 @@ const SchedulePage = () => {
         return; // Prevent selection
       }
     }
-    
+
     setShadowMappings(prev => {
       const newMappings = [...prev];
       newMappings[mappingIndex].participantIds = newParticipantIds;
@@ -291,7 +320,7 @@ const SchedulePage = () => {
 
   const handleShadowMappingOrganizerChange = (mappingIndex, newIds) => {
     const organizerId = newIds.length > 0 ? newIds[newIds.length - 1] : '';
-    
+
     if (organizerId) {
       const alreadySelected = shadowMappings.some((mapping, idx) => idx !== mappingIndex && String(mapping.organizerId) === String(organizerId));
       if (alreadySelected) {
@@ -302,7 +331,7 @@ const SchedulePage = () => {
         return;
       }
     }
-    
+
     setShadowMappings(prev => {
       const newMappings = [...prev];
       newMappings[mappingIndex].organizerId = organizerId;
@@ -410,7 +439,7 @@ const SchedulePage = () => {
         setJiraUser(res.data.user);
         const projects = res.data.projects || [];
         setJiraProjects(projects);
-        
+
         let initialProjKey = selectedJiraProject;
         if (projects.length > 0 && !initialProjKey) {
           initialProjKey = projects[0].key;
@@ -418,14 +447,14 @@ const SchedulePage = () => {
           localStorage.setItem('selectedJiraProject', initialProjKey);
         }
         setJiraActiveTab('tickets');
-        
+
         localStorage.setItem('jiraConfig', JSON.stringify(jiraConfig));
         localStorage.setItem('isJiraConnected', 'true');
         localStorage.setItem('jiraUser', JSON.stringify(res.data.user));
         localStorage.setItem('jiraProjects', JSON.stringify(projects));
 
         setSchedulePopup({ message: `Successfully connected to Jira as ${res.data.user?.displayName || 'User'}!`, type: 'success' });
-        
+
         if (initialProjKey) {
           handleFetchJiraTickets(initialProjKey);
         }
@@ -524,13 +553,13 @@ const SchedulePage = () => {
   const handleBulkSchedule = async () => {
     if (selectedExcelFiles.length === 0) return;
     setIsUploadingExcel(true);
-    
+
     try {
       const fd = new FormData();
       selectedExcelFiles.forEach(file => {
         fd.append('files', file);
       });
-      
+
       const res = await bulkScheduleMeetings(fd);
       if (res.data && res.data.success) {
         setSchedulePopup({ message: res.data.message || 'Files processed successfully! Automated scheduling complete.', type: 'success' });
@@ -557,11 +586,66 @@ const SchedulePage = () => {
   const [rescheduleTarget, setRescheduleTarget] = useState(null); // meeting being rescheduled
   const [rescheduleDate, setRescheduleDate] = useState(''); // YYYY-MM-DD
   const [rescheduleTime, setRescheduleTime] = useState(''); // HH:MM
+  const [rescheduleGivers, setRescheduleGivers] = useState([]); // Giver stakeholder IDs
+  const [rescheduleReceivers, setRescheduleReceivers] = useState([]); // Receiver stakeholder IDs
   const [rescheduleReason, setRescheduleReason] = useState('');
   const [rescheduleSubsequent, setRescheduleSubsequent] = useState(false);
   const [resolveOverdueAsCompleted, setResolveOverdueAsCompleted] = useState(false);
   const [overdueOverrideMeetingId, setOverdueOverrideMeetingId] = useState(null);
   const rescheduling = activeOperations['reschedule-meeting'];
+
+  // AI Meeting Intelligence & PDF Report state
+  const formatSecondsToTime = (totalSeconds) => {
+    if (totalSeconds === null || totalSeconds === undefined) return '';
+    const secs = Math.floor(Number(totalSeconds));
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  };
+
+  const [isIntelligenceModalOpen, setIsIntelligenceModalOpen] = useState(false);
+  const [selectedIntelligence, setSelectedIntelligence] = useState(null);
+  const [selectedIntelligenceMeeting, setSelectedIntelligenceMeeting] = useState(null);
+  const [fetchingIntelligence, setFetchingIntelligence] = useState(null);
+  const [downloadingReportId, setDownloadingReportId] = useState(null);
+
+  const handleOpenIntelligenceModal = async (meeting) => {
+    setFetchingIntelligence(meeting.id);
+    setSelectedIntelligenceMeeting(meeting);
+    try {
+      const res = await getMeetingIntelligence(meeting.id);
+      if (res.data?.success) {
+        setSelectedIntelligence(res.data.data);
+        setIsIntelligenceModalOpen(true);
+      } else {
+        setSchedulePopup({ message: res.data?.message || 'Error fetching meeting intelligence.', type: 'error' });
+      }
+    } catch (err) {
+      setSchedulePopup({ message: err?.response?.data?.message || 'Failed to load meeting intelligence report.', type: 'error' });
+    } finally {
+      setFetchingIntelligence(null);
+    }
+  };
+
+  const handleDownloadPDF = async (meeting) => {
+    setDownloadingReportId(meeting.id);
+    try {
+      const res = await downloadMeetingReport(meeting.id);
+      const blob = new Blob([res.data], { type: 'application/pdf' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `KT_Meeting_${meeting.id}_Intelligence_Report.pdf`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      setSchedulePopup({ message: 'Failed to download meeting intelligence PDF report.', type: 'error' });
+    } finally {
+      setDownloadingReportId(null);
+    }
+  };
 
   // Feedback modal state
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
@@ -669,7 +753,7 @@ const SchedulePage = () => {
     }
   };
 
-  const handleOpenRescheduleModal = (meeting) => {
+  const handleOpenRescheduleModal = async (meeting) => {
     // Pre-fill with existing time extracted from scheduled_at
     const existing = new Date(meeting.scheduled_at);
     const yyyy = existing.getUTCFullYear();
@@ -683,12 +767,64 @@ const SchedulePage = () => {
     setRescheduleSubsequent(false);
     setResolveOverdueAsCompleted(false);
     setRescheduleTarget(meeting);
+
+    // Initial pre-fill from meeting object
+    let initGivers = Array.isArray(meeting.knowledge_giver_ids) ? [...meeting.knowledge_giver_ids] : [];
+    let initReceivers = Array.isArray(meeting.knowledge_receiver_ids) ? [...meeting.knowledge_receiver_ids] : [];
+
+    if (initGivers.length === 0 && meeting.knowledge_giver_names && meeting.knowledge_giver_names !== 'N/A') {
+      const gNames = meeting.knowledge_giver_names.split(',').map(s => s.trim().toLowerCase());
+      initGivers = knowledgeGivers.filter(g => gNames.includes(g.name.toLowerCase())).map(g => g.id);
+    }
+    if (initReceivers.length === 0 && meeting.knowledge_receiver_names && meeting.knowledge_receiver_names !== 'N/A') {
+      const rNames = meeting.knowledge_receiver_names.split(',').map(s => s.trim().toLowerCase());
+      initReceivers = stakeholders.filter(s => rNames.includes(s.name.toLowerCase())).map(s => s.id);
+    }
+
+    setRescheduleGivers(initGivers);
+    setRescheduleReceivers(initReceivers);
     setIsRescheduleModalOpen(true);
+
+    try {
+      const res = await getAttendance(meeting.id);
+      const records = res.data?.data || [];
+      if (records.length > 0) {
+        const fetchedGivers = [];
+        const fetchedReceivers = [];
+        records.forEach(r => {
+          const rRole = (r.stakeholder_role || '').toLowerCase();
+          const sid = Number(r.stakeholder_id);
+          if (rRole.includes('giver') || rRole.includes('outgoing') || rRole === 'outgoing_sme') {
+            fetchedGivers.push(sid);
+          } else if (rRole.includes('receiver') || rRole.includes('incoming') || rRole === 'incoming_member') {
+            fetchedReceivers.push(sid);
+          } else {
+            if (knowledgeGivers.some(g => Number(g.id) === sid)) {
+              fetchedGivers.push(sid);
+            } else if (stakeholders.some(s => Number(s.id) === sid)) {
+              fetchedReceivers.push(sid);
+            }
+          }
+        });
+        if (fetchedGivers.length > 0) setRescheduleGivers(fetchedGivers);
+        if (fetchedReceivers.length > 0) setRescheduleReceivers(fetchedReceivers);
+      }
+    } catch (err) {
+      console.warn('Could not fetch attendance for reschedule modal:', err);
+    }
   };
 
   const handleReschedule = async () => {
     if (!rescheduleDate || !rescheduleTime) {
       setSchedulePopup({ message: 'Please select a new date and time.', type: 'error' });
+      return;
+    }
+    if (rescheduleGivers.length === 0) {
+      setSchedulePopup({ message: 'Please select at least one Knowledge Giver.', type: 'error' });
+      return;
+    }
+    if (rescheduleReceivers.length === 0) {
+      setSchedulePopup({ message: 'Please select at least one Knowledge Receiver.', type: 'error' });
       return;
     }
     startOperation('reschedule-meeting');
@@ -697,13 +833,17 @@ const SchedulePage = () => {
         new_date: rescheduleDate,
         new_time: rescheduleTime,
         reason: rescheduleReason.trim(),
-        reschedule_subsequent: rescheduleSubsequent
+        reschedule_subsequent: rescheduleSubsequent,
+        giver_ids: rescheduleGivers,
+        receiver_ids: rescheduleReceivers
       });
       setIsRescheduleModalOpen(false);
       setRescheduleTarget(null);
       setRescheduleDate('');
       setRescheduleTime('');
       setRescheduleReason('');
+      setRescheduleGivers([]);
+      setRescheduleReceivers([]);
       setRescheduleSubsequent(false);
       fetchData();
       setSchedulePopup({ message: res.data?.message || 'Meeting rescheduled successfully! All participants have been notified via email.', type: 'success' });
@@ -789,12 +929,12 @@ const SchedulePage = () => {
         getProjects()
       ]);
       const fetchedMeetings = meetingsRes.data.data;
-      
+
       let allPlansData = plansRes.data.data || [];
       let myApprovedPlans = allPlansData.filter(p => p.status === 'approved' || p.status === 'closed');
-      
+
       const allowedPlanIds = myApprovedPlans.map(plan => plan.id);
-      
+
       let filteredMeetings = fetchedMeetings;
       if (user?.role === 'Delivery / Engagement Manager') {
         filteredMeetings = fetchedMeetings.filter(meeting => allowedPlanIds.includes(meeting.plan_id));
@@ -815,7 +955,7 @@ const SchedulePage = () => {
         }
         return { ...m, dayLabel: `Day ${planCounts[m.plan_id]}`, knowledge_giver_names: kgNames };
       });
-      
+
       setMeetings(processedMeetings);
       setPlans(myApprovedPlans);
       setStakeholders(receiversRes.data.data);
@@ -844,6 +984,26 @@ const SchedulePage = () => {
   useEffect(() => {
     if (formData.plan_id) {
       setActiveGlobalTab('KA');
+      getPlanTopicOptions(formData.plan_id)
+        .then(res => {
+          const topics = res.data?.data || [];
+          if (topics.length > 0) {
+            const daysFound = [];
+            topics.forEach(t => {
+              let d = t.day_label || 'Day 1';
+              d = d.replace(/:\s*\[Time:.*?\]/gi, '').replace(/\[Time:.*?\]/gi, '').trim();
+              if (d && !daysFound.includes(d)) {
+                daysFound.push(d);
+              }
+            });
+            if (daysFound.length > 0) {
+              setPlanDays(daysFound);
+            }
+          }
+        })
+        .catch(err => {
+          console.warn('Error fetching plan days:', err);
+        });
     }
   }, [formData.plan_id]);
 
@@ -851,143 +1011,243 @@ const SchedulePage = () => {
   useEffect(() => {
     setIsSudMandatory(false);
     setIsFinalAssessmentMandatory(false);
+    setIsReverseKt(false);
     setIsShadowResourcing(false);
     setIsLeadResourcing(false);
     setSelectedSudRecipients([]);
     setShadowMappings([{ organizerId: '', participantIds: [] }]);
     setSelectedLeadRecipients([]);
     setSelectedFinalAssessmentRecipients([]);
+    setSelectedRktRecipients([]);
+    setSelectedRktEvaluators([]);
+    setRktMeetingLink('');
+    setRktScheduledAt('');
 
     if (!formData.plan_id) return;
-    
+
     const selectedPlan = plans.find(p => p.id === parseInt(formData.plan_id));
     if (!selectedPlan) return;
-    
+
     const project = projects.find(p => p.id === selectedPlan.project_id);
     if (!project || !project.config) return;
-    
+
     try {
       const config = typeof project.config === 'string' ? JSON.parse(project.config) : project.config;
       let planConfig = selectedPlan.project_config;
       if (typeof planConfig === 'string') {
-        try { planConfig = JSON.parse(planConfig); } catch(e) {}
+        try { planConfig = JSON.parse(planConfig); } catch (e) { }
       }
-      
+
       let track = null;
       if (planConfig && planConfig._meta && planConfig._meta.trackId) {
         track = (config.tracks || []).find(t => String(t.id) === String(planConfig._meta.trackId));
       }
-      
+
       if (!track) {
-        track = (config.tracks || []).find(t => 
-          selectedPlan.application_name.trim() === t.name.trim() || 
+        track = (config.tracks || []).find(t =>
+          selectedPlan.application_name.trim() === t.name.trim() ||
           selectedPlan.application_name.includes(t.name.trim())
         );
       }
 
       let activeOptions = null;
       let activeInputs = null;
-      
+
       if (track) {
-          activeOptions = track.options;
-          activeInputs = track.inputs;
-          
-          if (track.modules && track.modules.length > 0) {
-              let module = null;
-              if (planConfig && planConfig._meta && planConfig._meta.moduleId) {
-                  module = track.modules.find(m => String(m.id) === String(planConfig._meta.moduleId));
-              }
-              if (!module) {
-                  module = track.modules.find(m => 
-                      selectedPlan.application_name.trim() === m.name.trim() || 
-                      selectedPlan.application_name.includes(m.name.trim())
-                  );
-              }
-              if (module && module.options) {
-                  activeOptions = module.options;
-                  activeInputs = module.inputs;
-              }
+        activeOptions = track.options;
+        activeInputs = track.inputs;
+
+        if (track.modules && track.modules.length > 0) {
+          let module = null;
+          if (planConfig && planConfig._meta && planConfig._meta.moduleId) {
+            module = track.modules.find(m => String(m.id) === String(planConfig._meta.moduleId));
           }
+          if (!module) {
+            module = track.modules.find(m =>
+              selectedPlan.application_name.trim() === m.name.trim() ||
+              selectedPlan.application_name.includes(m.name.trim())
+            );
+          }
+          if (module && module.options) {
+            activeOptions = module.options;
+            activeInputs = module.inputs;
+          }
+        }
       }
 
-      if (activeOptions) {
-        setIsSudMandatory(!!activeOptions.sud_mandatory);
-        setIsFinalAssessmentMandatory(!!activeOptions.assessment);
-        setIsShadowResourcing(!!activeOptions.shadow_resourcing);
-        setIsLeadResourcing(!!activeOptions.lead_resourcing);
-        
-        setIsSudRequiredForSR(!!activeOptions.sud_doc_upload);
-        setIsAssessmentRequiredForSR(!!activeOptions.assessment_80);
+      const optHas = (k) => Boolean(activeOptions && activeOptions[k]);
+      const pSel = planConfig?.phaseSelected || config?.phaseSelected || [];
+      const hasRkt = optHas('reverse_kt') || optHas('rkt_assessment') || pSel.includes('reverse_kt');
+      const hasSr = optHas('shadow_resourcing') || optHas('assessment_80') || optHas('sud_doc_upload') || pSel.includes('shadow_resourcing');
+      const hasLr = optHas('lead_resourcing') || optHas('lr_ticket_resolving') || pSel.includes('lead_resourcing');
 
-        if (activeOptions.shadow_resourcing) {
-            getResourceMappings(formData.plan_id).then(res => {
-                if (res.data?.success) {
-                    setMappedShadowResources(res.data.data || []);
-                }
-            }).catch(err => console.error("Error fetching resource mappings:", err));
-            
-            if (activeOptions.sud_doc_upload) {
-                getSudDocuments(formData.plan_id).then(res => {
-                    setSudDocs(res.data?.data || []);
-                }).catch(err => console.error(err));
-            } else {
-                setSudDocs([]);
-            }
-            
-            if (activeOptions.assessment_80) {
-                getResults(formData.plan_id).then(res => {
-                    setAssessmentResults(res.data?.data || []);
-                }).catch(err => console.error(err));
-            } else {
-                setAssessmentResults([]);
-            }
+      setIsSudMandatory(optHas('sud_mandatory'));
+      setIsFinalAssessmentMandatory(optHas('assessment') || optHas('rkt_assessment'));
+      setIsReverseKt(hasRkt);
+      setIsShadowResourcing(hasSr);
+      setIsLeadResourcing(hasLr);
+
+      setIsSudRequiredForSR(optHas('sud_doc_upload'));
+      setIsAssessmentRequiredForSR(optHas('assessment_80'));
+
+      // Dynamic criteria definition for all 4 phases matching project configuration
+      const dynamicCrit = {
+        ka: {
+          title: 'Knowledge Acquisition',
+          entry: [],
+          exit: []
+        },
+        reverse_kt: {
+          title: 'Reverse KT',
+          entry: [],
+          exit: []
+        },
+        shadow_resourcing: {
+          title: 'Shadow Support',
+          entry: [],
+          exit: []
+        },
+        lead_resourcing: {
+          title: 'Lead Support',
+          entry: [],
+          exit: []
+        }
+      };
+
+      // KA Criteria
+      if (optHas('kt_doc')) dynamicCrit.ka.entry.push('KT Plan Ready');
+      if (optHas('stakeholder_map')) dynamicCrit.ka.entry.push('Stakeholder Mapping Ready');
+      if (dynamicCrit.ka.entry.length === 0) {
+        dynamicCrit.ka.entry.push('KT Plan Ready', 'Stakeholder Mapping Ready');
+      }
+
+      if (optHas('project_kt_doc_ready')) dynamicCrit.ka.exit.push('Project KT Document Ready');
+      if (optHas('sud_mandatory')) dynamicCrit.ka.exit.push('SUD Mandatory (Signed document)');
+      if (dynamicCrit.ka.exit.length === 0) {
+        dynamicCrit.ka.exit.push('Project KT Document Ready');
+      }
+
+      // Reverse KT Criteria
+      if (optHas('ka_completed')) dynamicCrit.reverse_kt.entry.push('Knowledge Acquisition Completed');
+      if (optHas('rkt_project_kt_doc')) dynamicCrit.reverse_kt.entry.push('Project KT Document Ready');
+      if (dynamicCrit.reverse_kt.entry.length === 0) {
+        dynamicCrit.reverse_kt.entry.push('Knowledge Acquisition Completed', 'Project KT Document Ready');
+      }
+
+      if (optHas('rkt_assessment')) {
+        dynamicCrit.reverse_kt.exit.push('Assessment Passed (≥80%)');
+      } else {
+        dynamicCrit.reverse_kt.exit.push('Reverse KT Presentation & Assessment Passed (≥80%)');
+      }
+
+      // Shadow Support Criteria
+      if (optHas('assessment_80')) dynamicCrit.shadow_resourcing.entry.push('Final Assessment Passed (80% Above)');
+      if (optHas('sud_doc_upload')) dynamicCrit.shadow_resourcing.entry.push('Signed SUD Document Uploaded');
+      if (dynamicCrit.shadow_resourcing.entry.length === 0) {
+        dynamicCrit.shadow_resourcing.entry.push('Assessment Passed (80% Above)', 'SUD Document Uploaded');
+      }
+
+      if (optHas('ticket_resolving')) {
+        const count = activeInputs?.ticket_resolving || '5';
+        dynamicCrit.shadow_resourcing.exit.push(`Need to be involved in ticket resolving (${count} tickets)`);
+      } else {
+        dynamicCrit.shadow_resourcing.exit.push('Need to be involved in ticket resolving (5 tickets)');
+      }
+
+      // Lead Support Criteria
+      if (optHas('lr_ticket_resolving')) {
+        const count = activeInputs?.lr_ticket_resolving || '5';
+        dynamicCrit.lead_resourcing.entry.push(`Need to be involved in ticket resolving (${count} tickets)`);
+      } else {
+        dynamicCrit.lead_resourcing.entry.push('Need to be involved in ticket resolving (5 tickets)');
+      }
+      dynamicCrit.lead_resourcing.exit.push('Full Transition Sign-off & Handover Completed');
+
+      setPhaseCriteria(dynamicCrit);
+
+      if (hasSr) {
+        getResourceMappings(formData.plan_id).then(res => {
+          if (res.data?.success) {
+            setMappedShadowResources(res.data.data || []);
+          }
+        }).catch(err => console.error("Error fetching resource mappings:", err));
+
+        if (optHas('sud_doc_upload')) {
+          getSudDocuments(formData.plan_id).then(res => {
+            setSudDocs(res.data?.data || []);
+          }).catch(err => console.error(err));
         } else {
-            setMappedShadowResources([]);
-            setSudDocs([]);
-            setAssessmentResults([]);
+          setSudDocs([]);
         }
 
-        let srCriteria = [];
-        if (activeOptions.sud_doc_upload) {
-          srCriteria.push("submitted SUD documents");
-        }
-        if (activeOptions.assessment_80) {
-          srCriteria.push("scored above 80% in the Final Assessment");
-        }
-        
-        if (srCriteria.length > 0) {
-          setShadowResourcingEntryCriteria(`Only participants who have ${srCriteria.join(' AND ')} are eligible.`);
+        if (optHas('assessment_80')) {
+          getResults(formData.plan_id).then(res => {
+            setAssessmentResults(res.data?.data || []);
+          }).catch(err => console.error(err));
         } else {
-          setShadowResourcingEntryCriteria('Only participants who have submitted SUD documents and scored above 80% in the Final Assessment are eligible.');
+          setAssessmentResults([]);
         }
+      } else {
+        setMappedShadowResources([]);
+        setSudDocs([]);
+        setAssessmentResults([]);
+      }
 
-        let lrCriteria = [];
-        if (activeOptions.lr_ticket_resolving) {
-          const tickets = activeInputs?.lr_ticket_resolving || '';
-          lrCriteria.push(`Need to be involved in resolving ${tickets} tickets`);
-        }
-        if (activeOptions.lr_weeks_shadow) {
-          const weeks = activeInputs?.lr_weeks_shadow || '';
-          lrCriteria.push(`Required weeks for shadow resourcing: ${weeks}`);
-        }
-        
-        if (lrCriteria.length > 0) {
-          setLeadResourcingEntryCriteria(lrCriteria.join(' AND '));
-        } else {
-          setLeadResourcingEntryCriteria('Only participants who have completed the Shadow Resourcing phase for this plan are eligible to be selected for Lead Resourcing.');
-        }
+      let srCriteria = [];
+      if (optHas('sud_doc_upload')) {
+        srCriteria.push("submitted SUD documents");
+      }
+      if (optHas('assessment_80')) {
+        srCriteria.push("scored above 80% in the Final Assessment");
+      }
+
+      if (srCriteria.length > 0) {
+        setShadowResourcingEntryCriteria(`Only participants who have ${srCriteria.join(' AND ')} are eligible.`);
+      } else {
+        setShadowResourcingEntryCriteria('Only participants who have submitted SUD documents and scored above 80% in the Final Assessment are eligible.');
+      }
+
+      let lrCriteria = [];
+      if (optHas('lr_ticket_resolving')) {
+        const tickets = activeInputs?.lr_ticket_resolving || '';
+        lrCriteria.push(`Need to be involved in resolving ${tickets} tickets`);
+      }
+      if (optHas('lr_weeks_shadow')) {
+        const weeks = activeInputs?.lr_weeks_shadow || '';
+        lrCriteria.push(`Required weeks for shadow support: ${weeks}`);
+      }
+
+      if (lrCriteria.length > 0) {
+        setLeadResourcingEntryCriteria(lrCriteria.join(' AND '));
+      } else {
+        setLeadResourcingEntryCriteria('Only participants who have completed the Shadow Support phase for this plan are eligible to be selected for Lead Support.');
       }
     } catch (e) {
       console.error("Error parsing project config", e);
     }
   }, [formData.plan_id, plans, projects]);
 
+  const displayedMeetings = useMemo(() => {
+    if (formData.plan_id) {
+      return meetings.filter(m => String(m.plan_id) === String(formData.plan_id));
+    }
+    if (formData.project_id) {
+      const projectPlanIds = new Set(
+        plans
+          .filter(p => String(p.project_id) === String(formData.project_id))
+          .map(p => String(p.id))
+      );
+      return meetings.filter(m => projectPlanIds.has(String(m.plan_id)));
+    }
+    return meetings;
+  }, [meetings, formData.plan_id, formData.project_id, plans]);
+
   const handleStakeholdersChange = (newStakeholders) => {
     const added = newStakeholders.filter(id => !selectedStakeholders.includes(id));
     const removed = selectedStakeholders.filter(id => !newStakeholders.includes(id));
-    
+
     setSelectedStakeholders(newStakeholders);
-    
+
     if (added.length > 0) {
       if (isSudMandatory) {
         setSelectedSudRecipients(prev => [...new Set([...prev, ...added])]);
@@ -995,11 +1255,15 @@ const SchedulePage = () => {
       if (isFinalAssessmentMandatory) {
         setSelectedFinalAssessmentRecipients(prev => [...new Set([...prev, ...added])]);
       }
+      if (isReverseKt) {
+        setSelectedRktRecipients(prev => [...new Set([...prev, ...added])]);
+      }
     }
-    
+
     if (removed.length > 0) {
       setSelectedSudRecipients(prev => prev.filter(id => !removed.includes(id)));
       setSelectedFinalAssessmentRecipients(prev => prev.filter(id => !removed.includes(id)));
+      setSelectedRktRecipients(prev => prev.filter(id => !removed.includes(id)));
       setShadowMappings(prev => prev.map(m => ({ ...m, participantIds: m.participantIds.filter(id => !removed.includes(id)) })));
       setSelectedLeadRecipients(prev => prev.filter(id => !removed.includes(id)));
     }
@@ -1009,32 +1273,44 @@ const SchedulePage = () => {
     e.preventDefault();
     const isSRAvailable = shadowMappings.some(m => m.organizerId && m.participantIds.length > 0);
     const hasInvalidSR = activeGlobalTab === 'SR' && shadowMappings.some(m => (!m.organizerId && m.participantIds.length > 0) || (m.organizerId && m.participantIds.length === 0));
-    const recipients = activeGlobalTab === 'SR' ? (isSRAvailable ? [1] : []) : selectedLeadRecipients;
-    
+
     if (activeGlobalTab === 'SR' && hasInvalidSR) {
       setSchedulePopup({ message: 'Please ensure each mapping has both an Organizer and at least one Participant selected.', type: 'error' });
       return;
     }
-    
-    if (recipients.length === 0 && (activeGlobalTab === 'SR' ? shadowMappings.every(m => !m.organizerId && m.participantIds.length === 0) : true)) {
-      setSchedulePopup({ message: 'Please select at least one recipient to notify.', type: 'error' });
+
+    if (activeGlobalTab === 'RKT' && selectedRktRecipients.length === 0) {
+      setSchedulePopup({ message: 'Please select at least one participant to notify for Reverse KT.', type: 'error' });
       return;
     }
-    
+
+    if (activeGlobalTab === 'LR' && selectedLeadRecipients.length === 0) {
+      setSchedulePopup({ message: 'Please select at least one recipient for Lead Support.', type: 'error' });
+      return;
+    }
+
+    if (activeGlobalTab === 'SR' && !isSRAvailable) {
+      setSchedulePopup({ message: 'Please select at least one mapping to notify.', type: 'error' });
+      return;
+    }
+
     startOperation('notify-requirements');
     try {
       const payload = {
         plan_id: formData.plan_id,
         shadow_mappings: (activeGlobalTab === 'SR' && isShadowResourcing) ? shadowMappings.filter(m => m.organizerId && m.participantIds.length > 0) : [],
-        lead_recipients: (activeGlobalTab === 'LR' && isLeadResourcing) ? selectedLeadRecipients : []
+        lead_recipients: (activeGlobalTab === 'LR' && isLeadResourcing) ? selectedLeadRecipients : [],
+        reverse_kt_recipients: (activeGlobalTab === 'RKT' && isReverseKt) ? selectedRktRecipients : []
       };
 
       const res = await notifyRequirements(payload);
       if (res.data.success) {
         if (activeGlobalTab === 'SR') {
           setShadowMappings([{ organizerId: '', participantIds: [] }]);
-        } else {
+        } else if (activeGlobalTab === 'LR') {
           setSelectedLeadRecipients([]);
+        } else if (activeGlobalTab === 'RKT') {
+          setSelectedRktRecipients([]);
         }
         setSchedulePopup({ message: res.data.message || 'Notification sent successfully!', type: 'success' });
       } else {
@@ -1060,81 +1336,81 @@ const SchedulePage = () => {
     const sortedMeetings = [...planMeetings].sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
 
     const doc = new jsPDF('landscape');
-    
+
     doc.setFontSize(16);
     doc.text(`Meeting Schedule: ${projectName} - ${selectedPlan?.application_name || ''}`, 14, 20);
 
     let currentY = 30;
-    
+
     sortedMeetings.forEach((meeting, index) => {
-        let agenda = [];
-        try {
-            agenda = JSON.parse(meeting.description || '[]');
-        } catch(e) {
-            agenda = [];
-        }
+      let agenda = [];
+      try {
+        agenda = JSON.parse(meeting.description || '[]');
+      } catch (e) {
+        agenda = [];
+      }
 
-        const dateObj = new Date(meeting.scheduled_at);
-        const dateStr = dateObj.toLocaleDateString();
+      const dateObj = new Date(meeting.scheduled_at);
+      const dateStr = dateObj.toLocaleDateString();
 
-        const tableData = [];
+      const tableData = [];
 
-        if (agenda && agenda.length > 0) {
-            agenda.forEach(item => {
-                tableData.push([
-                    item.time_slot || '',
-                    item.topic || '',
-                    (item.duration ? `${item.duration} mins` : ''),
-                    item.giver || '',
-                    item.receiver || '',
-                    meeting.meeting_link || ''
-                ]);
-            });
-        } else {
-            tableData.push([
-                dateObj.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
-                meeting.title || '',
-                '',
-                '',
-                '',
-                meeting.meeting_link || ''
-            ]);
-        }
-
-        // Handle page overflow for text manually just in case
-        // We need at least 45 units for the title, table header, and first row
-        if (currentY > doc.internal.pageSize.getHeight() - 45) {
-            doc.addPage();
-            currentY = 20;
-        }
-
-        let windowTime = "";
-        if (agenda && agenda.length > 0) {
-            const startStr = agenda[0].time_slot?.split(' - ')[0] || '';
-            const endStr = agenda[agenda.length - 1].time_slot?.split(' - ')[1] || '';
-            if (startStr && endStr) {
-                windowTime = `(Session Window: ${startStr} - ${endStr})`;
-            }
-        }
-
-        doc.setFontSize(12);
-        doc.setTextColor(50, 50, 50);
-        doc.text(`Day ${index + 1}: ${dateStr} - ${meeting.title || ''} ${windowTime}`, 14, currentY);
-        currentY += 5;
-
-        autoTable(doc, {
-            startY: currentY,
-            head: [['Time Slot', 'Topic', 'Duration', 'Giver(s)', 'Receiver(s)', 'Meeting Link']],
-            body: tableData,
-            theme: 'grid',
-            headStyles: { fillColor: [208, 74, 2] },
-            styles: { fontSize: 10, cellPadding: 3, overflow: 'linebreak' },
-            columnStyles: {
-                5: { cellWidth: 50 }
-            }
+      if (agenda && agenda.length > 0) {
+        agenda.forEach(item => {
+          tableData.push([
+            item.time_slot || '',
+            item.topic || '',
+            (item.duration ? `${item.duration} mins` : ''),
+            item.giver || '',
+            item.receiver || '',
+            meeting.meeting_link || ''
+          ]);
         });
+      } else {
+        tableData.push([
+          dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          meeting.title || '',
+          '',
+          '',
+          '',
+          meeting.meeting_link || ''
+        ]);
+      }
 
-        currentY = doc.lastAutoTable.finalY + 15;
+      // Handle page overflow for text manually just in case
+      // We need at least 45 units for the title, table header, and first row
+      if (currentY > doc.internal.pageSize.getHeight() - 45) {
+        doc.addPage();
+        currentY = 20;
+      }
+
+      let windowTime = "";
+      if (agenda && agenda.length > 0) {
+        const startStr = agenda[0].time_slot?.split(' - ')[0] || '';
+        const endStr = agenda[agenda.length - 1].time_slot?.split(' - ')[1] || '';
+        if (startStr && endStr) {
+          windowTime = `(Session Window: ${startStr} - ${endStr})`;
+        }
+      }
+
+      doc.setFontSize(12);
+      doc.setTextColor(50, 50, 50);
+      doc.text(`Day ${index + 1}: ${dateStr} - ${meeting.title || ''} ${windowTime}`, 14, currentY);
+      currentY += 5;
+
+      autoTable(doc, {
+        startY: currentY,
+        head: [['Time Slot', 'Topic', 'Duration', 'Giver(s)', 'Receiver(s)', 'Meeting Link']],
+        body: tableData,
+        theme: 'grid',
+        headStyles: { fillColor: [208, 74, 2] },
+        styles: { fontSize: 10, cellPadding: 3, overflow: 'linebreak' },
+        columnStyles: {
+          5: { cellWidth: 50 }
+        }
+      });
+
+      currentY = doc.lastAutoTable.finalY + 15;
     });
 
     const pdfBlobUrl = doc.output('bloburl');
@@ -1146,20 +1422,20 @@ const SchedulePage = () => {
       setSchedulePopup({ message: 'Please select a Project and a Plan first.', type: 'error' });
       return;
     }
-    
+
     try {
       startOperation('download-template');
       const res = await getPlanTopicOptions(formData.plan_id);
       const topics = res.data.data;
-      
+
       if (!topics || topics.length === 0) {
         setSchedulePopup({ message: "No topics found to export for the selected plan.", type: "error" });
         return;
       }
-      
+
       const plan = plans.find(p => String(p.id) === String(formData.plan_id));
       const project = projects.find(p => String(p.id) === String(formData.project_id));
-      
+
       let parsedConfig = plan?.project_config || {};
       if (typeof parsedConfig === 'string') {
         try {
@@ -1168,7 +1444,7 @@ const SchedulePage = () => {
           parsedConfig = {};
         }
       }
-      
+
       const projectName = project?.name || 'N/A';
       let trackName = 'N/A';
       if (parsedConfig?._meta?.trackId) {
@@ -1237,7 +1513,7 @@ const SchedulePage = () => {
       // SHEET 1: Stakeholders Dropdown Sheet
       // ==========================================
       const ws1 = wb.addWorksheet('Sheet1', { views: [{ showGridLines: true }] });
-      
+
       const uniqueDays = Array.from(new Set(cleanedTopics.map(t => t.clean_day)));
       const dayTopicsMap = {};
       cleanedTopics.forEach((t, i) => {
@@ -1251,7 +1527,7 @@ const SchedulePage = () => {
       ];
 
       cleanedTopics.forEach((t, i) => {
-        ws1Columns.push({ header: t.topic_name || `Topic ${i+1}`, key: `topic_${i}`, width: 20 });
+        ws1Columns.push({ header: t.topic_name || `Topic ${i + 1}`, key: `topic_${i}`, width: 20 });
       });
 
       uniqueDays.forEach((day, idx) => {
@@ -1287,41 +1563,41 @@ const SchedulePage = () => {
           type: st.stype
         };
         cleanedTopics.forEach((t, i) => {
-           rowData[`topic_${i}`] = 'No';
+          rowData[`topic_${i}`] = 'No';
         });
-        
+
         const row = ws1.addRow(rowData);
-        
+
         cleanedTopics.forEach((t, i) => {
-           const colIndex = 3 + i;
-           const cell = row.getCell(colIndex);
-           cell.dataValidation = {
-             type: 'list',
-             allowBlank: true,
-             formulae: ['"Yes,No"']
-           };
+          const colIndex = 3 + i;
+          const cell = row.getCell(colIndex);
+          cell.dataValidation = {
+            type: 'list',
+            allowBlank: true,
+            formulae: ['"Yes,No"']
+          };
         });
 
         uniqueDays.forEach((day, idx) => {
-           const giverColIdx = 3 + cleanedTopics.length + (2 * idx);
-           const receiverColIdx = giverColIdx + 1;
-           const topicLetters = dayTopicsMap[day].map(topicIndex => getExcelColName(3 + topicIndex));
-           const orCondition = topicLetters.length > 1 ? `OR(${topicLetters.map(letter => `${letter}${rIdx}="Yes"`).join(',')})` : `${topicLetters[0]}${rIdx}="Yes"`;
-           
-           if (rIdx === 2) {
-             row.getCell(giverColIdx).value = { formula: `IF(AND($B2="Knowledge Giver", ${orCondition}), $A2, "")` };
-             row.getCell(receiverColIdx).value = { formula: `IF(AND($B2="Knowledge Receiver", ${orCondition}), $A2, "")` };
-           } else {
-             const prevGiverCell = `${getExcelColName(giverColIdx)}${rIdx - 1}`;
-             const prevReceiverCell = `${getExcelColName(receiverColIdx)}${rIdx - 1}`;
-             row.getCell(giverColIdx).value = { formula: `IF(AND($B${rIdx}="Knowledge Giver", ${orCondition}), IF(${prevGiverCell}="", $A${rIdx}, ${prevGiverCell} & ", " & $A${rIdx}), ${prevGiverCell})` };
-             row.getCell(receiverColIdx).value = { formula: `IF(AND($B${rIdx}="Knowledge Receiver", ${orCondition}), IF(${prevReceiverCell}="", $A${rIdx}, ${prevReceiverCell} & ", " & $A${rIdx}), ${prevReceiverCell})` };
-           }
+          const giverColIdx = 3 + cleanedTopics.length + (2 * idx);
+          const receiverColIdx = giverColIdx + 1;
+          const topicLetters = dayTopicsMap[day].map(topicIndex => getExcelColName(3 + topicIndex));
+          const orCondition = topicLetters.length > 1 ? `OR(${topicLetters.map(letter => `${letter}${rIdx}="Yes"`).join(',')})` : `${topicLetters[0]}${rIdx}="Yes"`;
+
+          if (rIdx === 2) {
+            row.getCell(giverColIdx).value = { formula: `IF(AND($B2="Knowledge Giver", ${orCondition}), $A2, "")` };
+            row.getCell(receiverColIdx).value = { formula: `IF(AND($B2="Knowledge Receiver", ${orCondition}), $A2, "")` };
+          } else {
+            const prevGiverCell = `${getExcelColName(giverColIdx)}${rIdx - 1}`;
+            const prevReceiverCell = `${getExcelColName(receiverColIdx)}${rIdx - 1}`;
+            row.getCell(giverColIdx).value = { formula: `IF(AND($B${rIdx}="Knowledge Giver", ${orCondition}), IF(${prevGiverCell}="", $A${rIdx}, ${prevGiverCell} & ", " & $A${rIdx}), ${prevGiverCell})` };
+            row.getCell(receiverColIdx).value = { formula: `IF(AND($B${rIdx}="Knowledge Receiver", ${orCondition}), IF(${prevReceiverCell}="", $A${rIdx}, ${prevReceiverCell} & ", " & $A${rIdx}), ${prevReceiverCell})` };
+          }
         });
 
         rIdx++;
       });
-      
+
       const lastRowSheet1 = Math.max(rIdx - 1, 2);
 
       for (let r = 2; r <= lastRowSheet1; r++) {
@@ -1486,10 +1762,10 @@ const SchedulePage = () => {
             if (currentRowIndex - 1 > startDayRow) {
               ws2.mergeCells(startDayRow, 1, currentRowIndex - 1, 1);
               ws2.getCell(startDayRow, 1).alignment = { vertical: 'middle', horizontal: 'center' };
-              
+
               ws2.mergeCells(startDayRow, 4, currentRowIndex - 1, 4);
               ws2.getCell(startDayRow, 4).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-              
+
               ws2.mergeCells(startDayRow, 5, currentRowIndex - 1, 5);
               ws2.getCell(startDayRow, 5).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
             }
@@ -1497,15 +1773,15 @@ const SchedulePage = () => {
             currentDay = t.clean_day;
           }
         }
-        
+
         if (idx === cleanedTopics.length - 1) {
           if (currentRowIndex > startDayRow) {
             ws2.mergeCells(startDayRow, 1, currentRowIndex, 1);
             ws2.getCell(startDayRow, 1).alignment = { vertical: 'middle', horizontal: 'center' };
-            
+
             ws2.mergeCells(startDayRow, 4, currentRowIndex, 4);
             ws2.getCell(startDayRow, 4).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-            
+
             ws2.mergeCells(startDayRow, 5, currentRowIndex, 5);
             ws2.getCell(startDayRow, 5).alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
           }
@@ -1518,7 +1794,7 @@ const SchedulePage = () => {
         ws2.mergeCells(8, 6, currentRowIndex - 1, 6);
         const startDateCell = ws2.getCell(8, 6);
         startDateCell.alignment = { vertical: 'middle', horizontal: 'center' };
-        
+
         if (isFinalAssessmentMandatory) {
           const faIdx = tableHeaders.indexOf("Final Assessment") + 1;
           ws2.mergeCells(8, faIdx, currentRowIndex - 1, faIdx);
@@ -1549,19 +1825,40 @@ const SchedulePage = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (selectedStakeholders.length === 0 && selectedOrganizers.length === 0) {
-      setSchedulePopup({ message: 'Please select at least one participant or organizer.', type: 'error' });
-      return;
+    const isRkt = activeGlobalTab === 'RKT';
+    if (isRkt) {
+      if (selectedRktRecipients.length === 0 && selectedRktEvaluators.length === 0) {
+        setSchedulePopup({ message: 'Please select presenters and evaluators for Reverse KT.', type: 'error' });
+        return;
+      }
+      if (!rktScheduledAt && !formData.scheduled_at) {
+        setSchedulePopup({ message: 'Please choose a session date for Reverse KT.', type: 'error' });
+        return;
+      }
+    } else {
+      if (selectedStakeholders.length === 0 && selectedOrganizers.length === 0) {
+        setSchedulePopup({ message: 'Please select at least one participant or organizer.', type: 'error' });
+        return;
+      }
     }
+
     startOperation('schedule-meeting');
     try {
+      const currentPlan = plans.find(p => p.id === parseInt(formData.plan_id));
       const payload = {
         plan_id: formData.plan_id,
-        scheduled_at: formData.scheduled_at,
-        meeting_link: formData.meeting_link,
-        stakeholder_ids: [...selectedOrganizers, ...selectedStakeholders],
+        scheduled_at: isRkt ? (rktScheduledAt || formData.scheduled_at) : formData.scheduled_at,
+        meeting_link_option: isRkt ? rktMeetingLinkOption : meetingLinkOption,
+        meeting_link: isRkt ? (rktMeetingLink || formData.meeting_link) : formData.meeting_link,
+        daily_meeting_links: isRkt ? rktDailyMeetingLinks : dailyMeetingLinks,
+        is_reverse_kt: isRkt,
+        title: isRkt ? `Reverse KT Presentation - ${currentPlan?.application_name || 'Session'}` : undefined,
+        stakeholder_ids: isRkt
+          ? [...new Set([...selectedRktEvaluators, ...selectedRktRecipients])]
+          : [...selectedOrganizers, ...selectedStakeholders],
         sud_recipients: (activeGlobalTab === 'KA' && isSudMandatory) ? selectedSudRecipients : [],
-        final_assessment_recipients: (activeGlobalTab === 'KA' && isFinalAssessmentMandatory) ? selectedFinalAssessmentRecipients : [],
+        final_assessment_recipients: [],
+        reverse_kt_recipients: isRkt ? selectedRktRecipients : [],
         shadow_mappings: (activeGlobalTab === 'SR' && isShadowResourcing) ? shadowMappings.filter(m => m.organizerId && m.participantIds.length > 0) : [],
         lead_recipients: (activeGlobalTab === 'LR' && isLeadResourcing) ? selectedLeadRecipients : []
       };
@@ -1571,14 +1868,20 @@ const SchedulePage = () => {
         scheduled_at: '',
         meeting_link: ''
       });
+      setRktScheduledAt('');
+      setRktMeetingLink('');
+      setDailyMeetingLinks({});
+      setRktDailyMeetingLinks({});
       setSelectedStakeholders([]);
       setSelectedOrganizers([]);
       setSelectedSudRecipients([]);
       setSelectedFinalAssessmentRecipients([]);
+      setSelectedRktRecipients([]);
+      setSelectedRktEvaluators([]);
       setShadowMappings([{ organizerId: '', participantIds: [] }]);
       setSelectedLeadRecipients([]);
       fetchData();
-      setSchedulePopup({ message: 'Meeting scheduled successfully! Notifications triggered.', type: 'success' });
+      setSchedulePopup({ message: 'Meeting scheduled successfully with MS Teams! Notifications triggered.', type: 'success' });
     } catch (err) {
       setSchedulePopup({ message: 'Error creating meeting', type: 'error' });
     } finally {
@@ -1616,23 +1919,24 @@ const SchedulePage = () => {
 
   const isParticipantEligible = (participantId) => {
     if (isForcePushEnabled) return true;
-    
+
     if (isSudRequiredForSR) {
       const hasSud = sudDocs.some(doc => doc.stakeholder_id === participantId);
       if (!hasSud) return false;
     }
-    
+
     if (isAssessmentRequiredForSR) {
       const result = assessmentResults.find(r => r.stakeholder_id === participantId && r.assessment_type === 'final');
       if (!result || parseFloat(result.overall_score) < 40) return false;
     }
-    
+
     return true;
   };
 
   if (loading) return <Loader />;
 
   const canManage = user?.role === 'Delivery / Engagement Manager' || user?.role === 'Outgoing SME (Knowledge Giver)';
+
 
   return (
     <div className="space-y-6">
@@ -1684,7 +1988,7 @@ const SchedulePage = () => {
                   .filter(p => String(p.project_id) === String(formData.project_id))
                   .map(p => (
                     <option key={p.id} value={p.id}>{p.application_name}</option>
-                ))}
+                  ))}
               </CustomSelect>
             </div>
           </div>
@@ -1692,50 +1996,125 @@ const SchedulePage = () => {
       )}
 
       {canManage && formData.project_id && formData.plan_id && (
-        <div className="mb-6 border-b border-gray-200 flex justify-between items-end">
-          <nav className="-mb-px flex space-x-8">
-            <button
-              onClick={() => setActiveGlobalTab('KA')}
-              className={`whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeGlobalTab === 'KA' ? 'border-primary-orange text-primary-orange' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
-            >
-              Knowledge Acquisition
-            </button>
-            {isShadowResourcing && (
+        <>
+          <div className="mb-6 border-b border-gray-200 flex justify-between items-end">
+            <nav className="-mb-px flex space-x-8">
               <button
-                onClick={() => setActiveGlobalTab('SR')}
-                className={`whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeGlobalTab === 'SR' ? 'border-primary-orange text-primary-orange' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+                onClick={() => setActiveGlobalTab('KA')}
+                className={`whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeGlobalTab === 'KA' ? 'border-primary-orange text-primary-orange' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
               >
-                Shadow Resourcing
+                Knowledge Acquisition
               </button>
-            )}
-            {isLeadResourcing && (
+              {isReverseKt && (
+                <button
+                  onClick={() => setActiveGlobalTab('RKT')}
+                  className={`whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeGlobalTab === 'RKT' ? 'border-primary-orange text-primary-orange' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+                >
+                  Reverse KT
+                </button>
+              )}
+              {isShadowResourcing && (
+                <button
+                  onClick={() => setActiveGlobalTab('SR')}
+                  className={`whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeGlobalTab === 'SR' ? 'border-primary-orange text-primary-orange' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+                >
+                  Shadow Support
+                </button>
+              )}
+              {isLeadResourcing && (
+                <button
+                  onClick={() => setActiveGlobalTab('LR')}
+                  className={`whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeGlobalTab === 'LR' ? 'border-primary-orange text-primary-orange' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+                >
+                  Lead Support
+                </button>
+              )}
+            </nav>
+            <div className="pb-2 flex gap-3 items-center">
               <button
-                onClick={() => setActiveGlobalTab('LR')}
-                className={`whitespace-nowrap py-4 px-1 border-b-2 font-medium text-sm transition-colors ${activeGlobalTab === 'LR' ? 'border-primary-orange text-primary-orange' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}
+                onClick={handleViewSchedulePDF}
+                disabled={!formData.plan_id || !meetings.some(m => m.plan_id === parseInt(formData.plan_id))}
+                className={`inline-flex items-center gap-2 px-4 py-2 border rounded-md transition-colors shadow-sm text-sm ${(!formData.plan_id || !meetings.some(m => m.plan_id === parseInt(formData.plan_id))) ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed' : 'bg-white text-primary-orange border-primary-orange hover:bg-orange-50'}`}
               >
-                Lead Resourcing
+                <Eye size={16} />
+                View
               </button>
-            )}
-          </nav>
-          <div className="pb-2 flex gap-3 items-center">
-            <button
-              onClick={handleViewSchedulePDF}
-              disabled={!formData.plan_id || !meetings.some(m => m.plan_id === parseInt(formData.plan_id))}
-              className={`inline-flex items-center gap-2 px-4 py-2 border rounded-md transition-colors shadow-sm text-sm ${(!formData.plan_id || !meetings.some(m => m.plan_id === parseInt(formData.plan_id))) ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed' : 'bg-white text-primary-orange border-primary-orange hover:bg-orange-50'}`}
-            >
-              <Eye size={16} />
-              View
-            </button>
-            <button
-              onClick={handleDownloadTemplate}
-              disabled={isUploadingExcel}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-white text-primary-orange border border-primary-orange rounded-md hover:bg-orange-50 transition-colors shadow-sm text-sm"
-            >
-              <Download size={16} />
-              Download Template
-            </button>
+              <button
+                onClick={handleDownloadTemplate}
+                disabled={isUploadingExcel}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-white text-primary-orange border border-primary-orange rounded-md hover:bg-orange-50 transition-colors shadow-sm text-sm"
+              >
+                <Download size={16} />
+                Download Template
+              </button>
+            </div>
           </div>
-        </div>
+
+          {/* Dynamic Criteria Overview Banner */}
+          <div className="bg-gradient-to-r from-orange-50/70 via-white to-amber-50/50 rounded-xl p-4 border border-orange-200/70 shadow-sm mb-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-orange-100">
+              <div className="flex items-center gap-2">
+                <span className="flex h-2.5 w-2.5 relative">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary-orange opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-primary-orange"></span>
+                </span>
+                <h4 className="text-sm font-bold text-gray-900">
+                  {activeGlobalTab === 'KA' && 'Knowledge Acquisition Phase — Dynamic Criteria'}
+                  {activeGlobalTab === 'RKT' && 'Reverse KT Phase — Dynamic Criteria'}
+                  {activeGlobalTab === 'SR' && 'Shadow Support Phase — Dynamic Criteria'}
+                  {activeGlobalTab === 'LR' && 'Lead Support Phase — Dynamic Criteria'}
+                </h4>
+                <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold bg-orange-100 text-primary-orange border border-orange-200">
+                  Track Synchronized
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">
+              {/* Entry Criteria */}
+              <div className="bg-emerald-50/60 rounded-lg p-3 border border-emerald-100">
+                <div className="flex items-center gap-1.5 mb-2">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                    Entry Criteria
+                  </span>
+                </div>
+                <ul className="space-y-1 text-xs text-gray-700">
+                  {getCurrentPhaseCriteria().entry && getCurrentPhaseCriteria().entry.length > 0 ? (
+                    getCurrentPhaseCriteria().entry.map((crit, idx) => (
+                      <li key={idx} className="flex items-start gap-1.5">
+                        <span className="text-emerald-600 font-bold">✓</span>
+                        <span className="font-medium text-gray-800">{crit}</span>
+                      </li>
+                    ))
+                  ) : (
+                    <li className="text-gray-400 italic">No entry criteria configured for this phase.</li>
+                  )}
+                </ul>
+              </div>
+
+              {/* Exit Criteria */}
+              <div className="bg-blue-50/60 rounded-lg p-3 border border-blue-100">
+                <div className="flex items-center gap-1.5 mb-2">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-blue-100 text-blue-800">
+                    Exit Criteria
+                  </span>
+                </div>
+                <ul className="space-y-1 text-xs text-gray-700">
+                  {getCurrentPhaseCriteria().exit && getCurrentPhaseCriteria().exit.length > 0 ? (
+                    getCurrentPhaseCriteria().exit.map((crit, idx) => (
+                      <li key={idx} className="flex items-start gap-1.5">
+                        <span className="text-blue-600 font-bold">✓</span>
+                        <span className="font-medium text-gray-800">{crit}</span>
+                      </li>
+                    ))
+                  ) : (
+                    <li className="text-gray-400 italic">No exit criteria configured for this phase.</li>
+                  )}
+                </ul>
+              </div>
+            </div>
+          </div>
+        </>
       )}
 
       {canManage && formData.project_id && formData.plan_id && (
@@ -1761,65 +2140,131 @@ const SchedulePage = () => {
             {(schedulingMode === 'manual' || activeGlobalTab !== 'KA') ? (
               <div>
                 <h3 className="text-lg font-semibold text-primary-text mb-4">
-                  {activeGlobalTab === 'KA' ? 'Schedule New Meeting Manually' : `Schedule ${activeGlobalTab === 'SR' ? 'Shadow' : 'Lead'} Resourcing Session`}
+                  {activeGlobalTab === 'KA' && 'Schedule New Meeting Manually'}
+                  {activeGlobalTab === 'RKT' && 'Schedule Reverse KT Presentation Session'}
+                  {activeGlobalTab === 'SR' && 'Schedule Shadow Support Session'}
+                  {activeGlobalTab === 'LR' && 'Schedule Lead Support Session'}
                 </h3>
-                <form onSubmit={activeGlobalTab === 'KA' ? handleSubmit : handleNotifySubmit} className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <form onSubmit={activeGlobalTab === 'KA' || activeGlobalTab === 'RKT' ? handleSubmit : handleNotifySubmit} className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   {activeGlobalTab === 'KA' && (
                     <>
                       <div>
-                    {user?.role === 'Delivery / Engagement Manager' ? (
-                      <MultiSelectDropdown
-                        label="Organizers (Knowledge Givers)"
-                        placeholder="Select Givers..."
-                        options={knowledgeGivers}
-                        selected={selectedOrganizers}
-                        onChange={setSelectedOrganizers}
-                        visibleCount={3}
-                      />
-                    ) : (
-                      <>
-                        <label className="block text-sm font-medium text-gray-700">Organizer</label>
+                        {user?.role === 'Delivery / Engagement Manager' ? (
+                          <MultiSelectDropdown
+                            label="Organizers (Knowledge Givers)"
+                            placeholder="Select Givers..."
+                            options={knowledgeGivers}
+                            selected={selectedOrganizers}
+                            onChange={setSelectedOrganizers}
+                            visibleCount={3}
+                          />
+                        ) : (
+                          <>
+                            <label className="block text-sm font-medium text-gray-700">Organizer</label>
+                            <input
+                              type="text"
+                              disabled
+                              className="mt-1 block w-full px-3 py-2 border border-light-border rounded-md bg-input-background text-secondary-text cursor-not-allowed"
+                              value={user?.name ? `${user.name} (${user.role})` : ''}
+                            />
+                          </>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Start Date</label>
                         <input
-                          type="text"
-                          disabled
-                          className="mt-1 block w-full px-3 py-2 border border-light-border rounded-md bg-input-background text-secondary-text cursor-not-allowed"
-                          value={user?.name ? `${user.name} (${user.role})` : ''}
+                          type="date" required
+                          className="mt-1 block w-full px-3 py-2 border border-light-border rounded-md"
+                          value={formData.scheduled_at}
+                          onChange={(e) => setFormData({ ...formData, scheduled_at: e.target.value })}
                         />
-                      </>
-                    )}
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Start Date</label>
-                    <input
-                      type="date" required
-                      className="mt-1 block w-full px-3 py-2 border border-light-border rounded-md"
-                      value={formData.scheduled_at}
-                      onChange={(e) => setFormData({ ...formData, scheduled_at: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Meeting Link</label>
-                    <input
-                      type="url"
-                      className="mt-1 block w-full px-3 py-2 border border-light-border rounded-md"
-                      value={formData.meeting_link}
-                      onChange={(e) => setFormData({ ...formData, meeting_link: e.target.value })}
-                      placeholder="https://meet.google.com/..."
-                    />
-                  </div>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Meeting Link Option</label>
+                        <select
+                          className="mt-1 block w-full px-3 py-2 border border-light-border rounded-md bg-white text-gray-800 text-sm focus:ring-primary-orange focus:border-primary-orange"
+                          value={meetingLinkOption}
+                          onChange={(e) => setMeetingLinkOption(e.target.value)}
+                        >
+                          <option value="Single Link for All Days">Single Link for All Days</option>
+                          <option value="Different Link for Each Day">Different Link for Each Day</option>
+                        </select>
+                        <p className="text-[11px] text-gray-400 mt-1">MS Teams link dynamically generated on schedule</p>
+                      </div>
 
-                  <div>
-                    <MultiSelectDropdown
-                      label="Participants (Knowledge Receivers)"
-                      placeholder="Select Receivers..."
-                      options={stakeholders}
-                      selected={selectedStakeholders}
-                      onChange={handleStakeholdersChange}
-                      visibleCount={4}
-                    />
-                  </div>
-
+                      <div>
+                        <MultiSelectDropdown
+                          label="Participants (Knowledge Receivers)"
+                          placeholder="Select Receivers..."
+                          options={stakeholders}
+                          selected={selectedStakeholders}
+                          onChange={handleStakeholdersChange}
+                          visibleCount={4}
+                        />
+                      </div>
                     </>
+                  )}
+
+                  {activeGlobalTab === 'RKT' && (
+                    <div className="md:col-span-4 bg-amber-50/40 p-4 rounded-xl border border-amber-200/70 mb-2">
+                      <div className="flex items-center justify-between mb-3 pb-2 border-b border-amber-100">
+                        <div className="flex items-center gap-2">
+                          <Video size={16} className="text-primary-orange" />
+                          <h4 className="text-sm font-bold text-gray-800">Reverse KT Presentation & Evaluation</h4>
+                        </div>
+
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                        <div>
+                          <MultiSelectDropdown
+                            label="Evaluators / Givers (SMEs)"
+                            placeholder="Select Evaluators..."
+                            options={knowledgeGivers}
+                            selected={selectedRktEvaluators}
+                            onChange={setSelectedRktEvaluators}
+                            visibleCount={3}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1">Session Date</label>
+                          <input
+                            type="date"
+                            className="mt-1 block w-full px-3 py-2 border border-light-border rounded-md bg-white text-gray-800"
+                            value={rktScheduledAt || formData.scheduled_at}
+                            onChange={(e) => {
+                              setRktScheduledAt(e.target.value);
+                              setFormData({ ...formData, scheduled_at: e.target.value });
+                            }}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-1">Meeting Link Option</label>
+                          <select
+                            className="mt-1 block w-full px-3 py-2 border border-light-border rounded-md bg-white text-gray-800 text-sm focus:ring-primary-orange focus:border-primary-orange"
+                            value={rktMeetingLinkOption}
+                            onChange={(e) => setRktMeetingLinkOption(e.target.value)}
+                          >
+                            <option value="Single Link for All Days">Single Link for All Days</option>
+                            <option value="Different Link for Each Day">Different Link for Each Day</option>
+                          </select>
+                          <p className="text-[11px] text-gray-400 mt-1">MS Teams link dynamically generated on schedule</p>
+                        </div>
+
+                        <div>
+                          <MultiSelectDropdown
+                            label="Presenters (Knowledge Receivers)"
+                            placeholder="Select Presenters..."
+                            options={stakeholders}
+                            selected={selectedRktRecipients}
+                            onChange={setSelectedRktRecipients}
+                            visibleCount={3}
+                          />
+                        </div>
+                      </div>
+                    </div>
                   )}
 
                   <div className="md:col-span-4 grid grid-cols-1 md:grid-cols-3 gap-4 mt-2">
@@ -1837,18 +2282,7 @@ const SchedulePage = () => {
                             />
                           </div>
                         )}
-                        {isFinalAssessmentMandatory && (
-                          <div className="bg-green-50/50 p-4 rounded-lg border border-green-100 h-full">
-                            <MultiSelectDropdown
-                              label="Final Assessment"
-                              placeholder="Select Participants..."
-                              options={stakeholders.filter(s => selectedStakeholders.includes(s.id))}
-                              selected={selectedFinalAssessmentRecipients}
-                              onChange={setSelectedFinalAssessmentRecipients}
-                              visibleCount={3}
-                            />
-                          </div>
-                        )}
+
                       </>
                     )}
 
@@ -1860,7 +2294,7 @@ const SchedulePage = () => {
                             {shadowResourcingEntryCriteria}
                           </div>
                         </div>
-                        
+
                         {shadowMappings.map((mapping, index) => (
                           <div key={index} className="flex flex-col md:flex-row gap-4 items-start bg-white p-3 rounded shadow-sm border border-gray-100">
                             <div className="flex-1">
@@ -1879,10 +2313,10 @@ const SchedulePage = () => {
                                   <div className="flex justify-between items-center w-full">
                                     <span>Participants (Shadows)</span>
                                     <label className="flex items-center space-x-1 cursor-pointer">
-                                      <input 
-                                        type="checkbox" 
+                                      <input
+                                        type="checkbox"
                                         className="rounded text-primary-orange focus:ring-orange-border"
-                                        checked={isForcePushEnabled} 
+                                        checked={isForcePushEnabled}
                                         onChange={(e) => {
                                           if (isForcePushEnabled) {
                                             setIsForcePushEnabled(false);
@@ -1891,7 +2325,7 @@ const SchedulePage = () => {
                                               setIsForcePushEnabled(true);
                                             }
                                           }
-                                        }} 
+                                        }}
                                       />
                                       <span className="text-xs text-secondary-text font-normal">Force push</span>
                                     </label>
@@ -1918,7 +2352,7 @@ const SchedulePage = () => {
                             )}
                           </div>
                         ))}
-                        
+
                         <div className="flex justify-start">
                           <button
                             type="button"
@@ -1928,24 +2362,21 @@ const SchedulePage = () => {
                             + Add Another Mapping
                           </button>
                         </div>
-                        
-
                       </div>
                     )}
 
                     {activeGlobalTab === 'LR' && (
                       <div className="md:col-span-3 bg-orange-50/50 p-4 rounded-lg border border-orange-100 flex flex-col gap-4 h-full">
-                        
                         <div className="bg-white p-3 rounded shadow-sm border border-gray-100">
                           <MultiSelectDropdown
                             label={
                               <div className="flex justify-between items-center w-full">
-                                <span>Lead Resourcing</span>
+                                <span>Lead Support Participants</span>
                                 <label className="flex items-center space-x-1 cursor-pointer">
-                                  <input 
-                                    type="checkbox" 
+                                  <input
+                                    type="checkbox"
                                     className="rounded text-primary-orange focus:ring-orange-border"
-                                    checked={isForcePushEnabled} 
+                                    checked={isForcePushEnabled}
                                     onChange={(e) => {
                                       if (isForcePushEnabled) {
                                         setIsForcePushEnabled(false);
@@ -1954,7 +2385,7 @@ const SchedulePage = () => {
                                           setIsForcePushEnabled(true);
                                         }
                                       }
-                                    }} 
+                                    }}
                                   />
                                   <span className="text-xs text-secondary-text font-normal">Force push</span>
                                 </label>
@@ -1966,7 +2397,7 @@ const SchedulePage = () => {
                             onChange={(newIds) => {
                               const validIds = newIds.filter(id => !getLREligibilityReason(id));
                               if (validIds.length < newIds.length) {
-                                setSchedulePopup({ message: 'Some participants do not meet the Lead Resourcing criteria.', type: 'error' });
+                                setSchedulePopup({ message: 'Some participants do not meet the Lead Support criteria.', type: 'error' });
                               }
                               setSelectedLeadRecipients(validIds);
                             }}
@@ -1976,51 +2407,102 @@ const SchedulePage = () => {
                             titleFn={(opt) => getLREligibilityReason(opt.id) || ''}
                           />
                         </div>
-                        
+
                         <div className="text-xs text-secondary-text mt-2 italic bg-orange-100/50 p-2 rounded border border-orange-100 shadow-sm">
-                          * Note: Lead Resourcing eligibility is automatically verified against solved Jira tickets (Done/Resolved status) assigned to each participant.
+                          * Note: Lead Support eligibility is automatically verified against solved Jira tickets (Done/Resolved status) assigned to each participant.
                         </div>
                       </div>
                     )}
                   </div>
 
-                  <div className="md:col-span-4 flex justify-end mt-2">
-                    <button
-                      type="submit"
-                      disabled={
-                        (activeGlobalTab === 'KA' && scheduling) ||
-                        (activeGlobalTab !== 'KA' && activeOperations['notify-requirements']) ||
-                        (activeGlobalTab === 'KA' && selectedStakeholders.length === 0 && selectedOrganizers.length === 0) ||
-                        (activeGlobalTab === 'SR' && shadowMappings.every(m => !m.organizerId && m.participantIds.length === 0)) ||
-                        (activeGlobalTab === 'LR' && selectedLeadRecipients.length === 0)
-                      }
-                      className={`inline-flex items-center gap-2 px-4 py-2 text-white rounded-md transition-colors ${
-                        ((activeGlobalTab === 'KA' && scheduling) || (activeGlobalTab !== 'KA' && activeOperations['notify-requirements']))
-                          ? 'bg-button-orange cursor-not-allowed'
-                          : (
+                  <div className="md:col-span-4 flex justify-end gap-3 mt-2">
+                    {activeGlobalTab === 'RKT' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleNotifySubmit}
+                          disabled={activeOperations['notify-requirements'] || selectedRktRecipients.length === 0}
+                          className={`inline-flex items-center gap-2 px-4 py-2 border rounded-md transition-colors text-sm font-medium ${(activeOperations['notify-requirements'] || selectedRktRecipients.length === 0)
+                              ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                              : 'bg-white text-primary-orange border-primary-orange hover:bg-orange-50'
+                            }`}
+                        >
+                          {activeOperations['notify-requirements'] ? (
+                            <>
+                              <svg className="animate-spin h-4 w-4 text-primary-orange" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                              </svg>
+                              Notifying...
+                            </>
+                          ) : (
+                            <>
+                              <Bell size={16} />
+                              Notify Reverse KT Requirements
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={scheduling || (selectedRktRecipients.length === 0 && selectedRktEvaluators.length === 0)}
+                          className={`inline-flex items-center gap-2 px-4 py-2 text-white rounded-md transition-colors text-sm font-medium ${(scheduling || (selectedRktRecipients.length === 0 && selectedRktEvaluators.length === 0))
+                              ? 'bg-gray-400 cursor-not-allowed'
+                              : 'bg-primary-orange hover:bg-hover-orange'
+                            }`}
+                        >
+                          {scheduling ? (
+                            <>
+                              <svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                              </svg>
+                              Scheduling...
+                            </>
+                          ) : (
+                            <>
+                              <Calendar size={16} />
+                              Schedule Reverse KT Session
+                            </>
+                          )}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={
+                          (activeGlobalTab === 'KA' && scheduling) ||
+                          (activeGlobalTab !== 'KA' && activeOperations['notify-requirements']) ||
+                          (activeGlobalTab === 'KA' && selectedStakeholders.length === 0 && selectedOrganizers.length === 0) ||
+                          (activeGlobalTab === 'SR' && shadowMappings.every(m => !m.organizerId && m.participantIds.length === 0)) ||
+                          (activeGlobalTab === 'LR' && selectedLeadRecipients.length === 0)
+                        }
+                        className={`inline-flex items-center gap-2 px-4 py-2 text-white rounded-md transition-colors ${((activeGlobalTab === 'KA' && scheduling) || (activeGlobalTab !== 'KA' && activeOperations['notify-requirements']))
+                            ? 'bg-button-orange cursor-not-allowed'
+                            : (
                               (activeGlobalTab === 'KA' && selectedStakeholders.length === 0 && selectedOrganizers.length === 0) ||
                               (activeGlobalTab === 'SR' && shadowMappings.every(m => !m.organizerId && m.participantIds.length === 0)) ||
                               (activeGlobalTab === 'LR' && selectedLeadRecipients.length === 0)
                             )
-                            ? 'bg-gray-400 cursor-not-allowed'
-                            : 'bg-primary-orange hover:bg-hover-orange'
-                      }`}
-                    >
-                      {((activeGlobalTab === 'KA' && scheduling) || (activeGlobalTab !== 'KA' && activeOperations['notify-requirements'])) ? (
-                        <>
-                          <svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
-                          </svg>
-                          {activeGlobalTab === 'KA' ? 'Scheduling...' : 'Notifying...'}
-                        </>
-                      ) : (
-                        <>
-                          {activeGlobalTab === 'KA' ? <Calendar size={16} /> : <span style={{ fontSize: '16px' }}>🔔</span>}
-                          {activeGlobalTab === 'KA' ? 'Schedule' : 'Notify'}
-                        </>
-                      )}
-                    </button>
+                              ? 'bg-gray-400 cursor-not-allowed'
+                              : 'bg-primary-orange hover:bg-hover-orange'
+                          }`}
+                      >
+                        {((activeGlobalTab === 'KA' && scheduling) || (activeGlobalTab !== 'KA' && activeOperations['notify-requirements'])) ? (
+                          <>
+                            <svg className="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                            </svg>
+                            {activeGlobalTab === 'KA' ? 'Scheduling...' : 'Notifying...'}
+                          </>
+                        ) : (
+                          <>
+                            {activeGlobalTab === 'KA' ? <Calendar size={16} /> : <Bell size={16} />}
+                            {activeGlobalTab === 'KA' ? 'Schedule' : (activeGlobalTab === 'SR' ? 'Notify Shadow Support' : 'Notify Lead Support')}
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </form>
               </div>
@@ -2029,7 +2511,7 @@ const SchedulePage = () => {
                 <div className="mb-4">
                   <h3 className="text-lg font-semibold text-primary-text">Automatic Scheduling via Excel</h3>
                 </div>
-                <div 
+                <div
                   className="border-2 border-dashed border-light-border rounded-lg p-10 flex flex-col items-center justify-center hover:bg-light-background transition-colors cursor-pointer"
                   onDragOver={handleDragOverExcel}
                   onDrop={handleDropExcel}
@@ -2045,10 +2527,10 @@ const SchedulePage = () => {
                   <p className="text-secondary-text text-xs mt-1">
                     Supported formats: XLS, XLSX
                   </p>
-                  <input 
-                    type="file" 
-                    ref={excelFileInputRef} 
-                    className="hidden" 
+                  <input
+                    type="file"
+                    ref={excelFileInputRef}
+                    className="hidden"
                     accept=".xls,.xlsx"
                     multiple
                     onChange={handleFileSelectExcel}
@@ -2068,8 +2550,8 @@ const SchedulePage = () => {
                             <p className="text-xs text-secondary-text">{(file.size / 1024).toFixed(2)} KB</p>
                           </div>
                         </div>
-                        <button 
-                          onClick={() => handleRemoveExcelFile(idx)} 
+                        <button
+                          onClick={() => handleRemoveExcelFile(idx)}
                           className="text-secondary-text hover:text-red-500 transition p-1"
                           title="Remove file"
                         >
@@ -2084,11 +2566,10 @@ const SchedulePage = () => {
                   <button
                     onClick={handleBulkSchedule}
                     disabled={isUploadingExcel || selectedExcelFiles.length === 0}
-                    className={`inline-flex items-center gap-2 px-4 py-2 text-white rounded-md transition-colors ${
-                      isUploadingExcel || selectedExcelFiles.length === 0
+                    className={`inline-flex items-center gap-2 px-4 py-2 text-white rounded-md transition-colors ${isUploadingExcel || selectedExcelFiles.length === 0
                         ? 'bg-gray-400 cursor-not-allowed'
                         : 'bg-primary-orange hover:bg-hover-orange active:scale-95'
-                    }`}
+                      }`}
                   >
                     {isUploadingExcel ? (
                       <>
@@ -2111,186 +2592,220 @@ const SchedulePage = () => {
           </div>
         </div>
       )}
-      {(!formData.plan_id || activeGlobalTab === 'KA') && (
+      {(!formData.plan_id || activeGlobalTab === 'KA' || activeGlobalTab === 'RKT') && (
         <div className="bg-light-background rounded-xl shadow-sm border border-gray-100 overflow-hidden">
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-light-background">
-              <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Plan Name</th>
-                {user?.role === 'Delivery / Engagement Manager' && (
-                  <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Knowledge Giver(s)</th>
-                )}
-                <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Day</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Date</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Meeting Title</th>
-                {user?.role === 'Incoming Team Member (Knowledge Receiver)' && (
-                  <>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Meeting Link</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Attendance Status</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Feedback</th>
-                  </>
-                )}
-                {user?.role === 'Delivery / Engagement Manager' && (
-                  <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Attendance Rate</th>
-                )}
-                <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Status</th>
-                {canManage && <th className="px-6 py-3 text-right text-xs font-medium text-secondary-text uppercase tracking-wider">Actions</th>}
-              </tr>
-            </thead>
-            <tbody className="bg-light-background divide-y divide-gray-200">
-              {meetings.map((m) => {
-                const dayStr = m.day_label || '-';
-                const cleanTitle = m.title.replace(/^.*?(Day\s*\d+[^:-]*[:-]\s*)/i, '').replace(/^Day\s*\d+\s*/i, '');
-                const isOverdue = isMeetingOverdue(m);
+              <thead className="bg-light-background">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Plan Name</th>
+                  {user?.role === 'Delivery / Engagement Manager' && (
+                    <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Knowledge Giver(s)</th>
+                  )}
+                  <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Day</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Date</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Meeting Title</th>
+                  {user?.role === 'Incoming Team Member (Knowledge Receiver)' && (
+                    <>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Meeting Link</th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Attendance Status</th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Feedback</th>
+                    </>
+                  )}
+                  {user?.role === 'Delivery / Engagement Manager' && (
+                    <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Attendance Rate</th>
+                  )}
+                  <th className="px-6 py-3 text-left text-xs font-medium text-secondary-text uppercase tracking-wider">Status</th>
+                  {canManage && <th className="px-6 py-3 text-right text-xs font-medium text-secondary-text uppercase tracking-wider">Actions</th>}
+                </tr>
+              </thead>
+              <tbody className="bg-light-background divide-y divide-gray-200">
+                {displayedMeetings.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={user?.role === 'Delivery / Engagement Manager' ? 8 : (user?.role === 'Incoming Team Member (Knowledge Receiver)' ? 8 : 6)}
+                      className="px-6 py-8 text-center text-sm text-secondary-text italic"
+                    >
+                      {formData.plan_id
+                        ? "No meeting scheduled yet for this plan"
+                        : formData.project_id
+                          ? "No meetings scheduled yet for this project"
+                          : "No meetings scheduled yet"}
+                    </td>
+                  </tr>
+                ) : (
+                  displayedMeetings.map((m) => {
+                    const dayStr = m.day_label || '-';
+                    const cleanTitle = m.title.replace(/^.*?(Day\s*\d+[^:-]*[:-]\s*)/i, '').replace(/^Day\s*\d+\s*/i, '');
+                    const isOverdue = isMeetingOverdue(m);
 
-                return (
-                  <tr key={m.id}>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text font-medium">
-                      {plans.find(p => p.id === m.plan_id)?.application_name || 'N/A'}
-                    </td>
-                    {user?.role === 'Delivery / Engagement Manager' && (
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700 font-medium">
-                        {m.knowledge_giver_names || 'N/A'}
-                      </td>
-                    )}
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text">
-                      {m.dayLabel || 'N/A'}
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text">{new Date(m.scheduled_at).toLocaleString(undefined, { timeZone: 'UTC' })}</td>
-                    <td className="px-6 py-4 text-sm font-medium text-primary-text break-words min-w-[150px] max-w-[200px]">{m.title}</td>
-                    {user?.role === 'Incoming Team Member (Knowledge Receiver)' && (
-                      <>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text">
-                          {m.meeting_link ? (
-                            <div className="relative group inline-block">
-                              {m.status === 'completed' ? (
-                                <span
-                                  className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-full shadow-sm text-white bg-gray-400 cursor-not-allowed"
-                                >
-                                  Join Meeting
-                                </span>
-                              ) : (
-                                <a
-                                  href={m.meeting_link}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-full shadow-sm text-white bg-primary-orange hover:bg-hover-orange focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-orange-border transition-colors"
-                                >
-                                  Join Meeting
-                                </a>
-                              )}
-                              <div className="absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 hidden group-hover:block z-10 w-max max-w-xs bg-sidebar text-white text-xs rounded py-1 px-2 shadow-lg">
-                                {m.meeting_link}
-                                <svg className="absolute text-primary-text h-2 w-full left-0 top-full" x="0px" y="0px" viewBox="0 0 255 255"><polygon className="fill-current" points="0,0 127.5,127.5 255,0" /></svg>
-                              </div>
-                            </div>
-                          ) : (
-                            'N/A'
-                          )}
+                    return (
+                      <tr key={m.id}>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text font-medium">
+                          {plans.find(p => p.id === m.plan_id)?.application_name || 'N/A'}
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                          {m.status === 'completed' ? (
-                            Number(m.attended) === 1 ? (
-                              <span className="text-green-600">attended</span>
-                            ) : (
-                              <span className="text-red-600">missing</span>
-                            )
-                          ) : null}
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                          {m.status === 'completed' && Number(m.attended) === 1 ? (
-                            <button
-                              onClick={() => handleOpenFeedbackModal(m)}
-                              disabled={fetchingFeedback === m.id}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-50 text-amber-700 border border-amber-200 rounded-md hover:bg-amber-100 transition-colors text-xs font-semibold shadow-sm disabled:opacity-50"
-                              title="Give Feedback & Rating"
-                            >
-                              {fetchingFeedback === m.id ? (
-                                <svg className="animate-spin h-3.5 w-3.5 text-amber-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
-                                </svg>
-                              ) : (
-                                <>
-                                  <Star size={14} className="fill-amber-400 text-amber-500" />
-                                  Feedback
-                                </>
-                              )}
-                            </button>
-                          ) : (
-                            <span className="text-xs text-secondary-text italic">
-                              {m.status !== 'completed' ? 'Available after KT' : 'Not eligible'}
-                            </span>
-                          )}
-                        </td>
-                      </>
-                    )}
-                    {user?.role === 'Delivery / Engagement Manager' && (
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text font-semibold text-primary-orange">
-                        {m.attendance_rate_percent !== undefined ? `${m.attendance_rate_percent}%` : 'N/A'}
-                      </td>
-                    )}
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <span className={`inline-flex items-center justify-center px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded-full border ${isOverdue ? 'bg-red-50 text-red-700 border-red-200' : m.status === 'completed' ? 'bg-green-50 text-green-700 border-green-200' : m.status === 'cancelled' ? 'bg-gray-50 text-gray-700 border-gray-200' : 'bg-input-background text-primary-orange border-primary-orange/20'}`}>
-                        {isOverdue ? 'Overdue' : m.status}
-                      </span>
-                    </td>
-                    {canManage && (
-                      <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2 flex justify-end items-center h-full">
-                        {(!isOverdue && (m.status === 'completed' || isMeetingToday(m.scheduled_at))) && (
-                          <button
-                            onClick={() => handleOpenAttendanceModal(m)}
-                            disabled={fetchingAttendees === m.id}
-                            className="text-primary-orange hover:text-hover-orange mr-4 inline-flex items-center"
-                            title="Attendance"
-                          >
-                            {fetchingAttendees === m.id ? (
-                              <svg className="animate-spin h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
-                              </svg>
-                            ) : (
-                              <ClipboardList size={20} />
-                            )}
-                          </button>
+                        {user?.role === 'Delivery / Engagement Manager' && (
+                          <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700 font-medium">
+                            {m.knowledge_giver_names || 'N/A'}
+                          </td>
                         )}
-                        {m.status === 'scheduled' && (
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text">
+                          {m.dayLabel || 'N/A'}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text">{new Date(m.scheduled_at).toLocaleString(undefined, { timeZone: 'UTC' })}</td>
+                        <td className="px-6 py-4 text-sm font-medium text-primary-text break-words min-w-[150px] max-w-[200px]">{m.title}</td>
+                        {user?.role === 'Incoming Team Member (Knowledge Receiver)' && (
                           <>
-                            {notifiedId === m.id ? (
-                              <span className="text-green-600 flex items-center mr-4 transition-all duration-300" title="Sent!">
-                                <CheckCircle size={20} />
-                              </span>
-                            ) : (
-                              <button onClick={() => handleNotify(m.id)} className="text-primary-orange hover:text-hover-orange mr-4" title="Notify">
-                                <Bell size={20} />
-                              </button>
-                            )}
-                            {user?.role === 'Delivery / Engagement Manager' && (
-                              <button
-                                onClick={() => handleOpenRescheduleModal(m)}
-                                className="text-amber-600 hover:text-amber-800 mr-4 inline-flex items-center"
-                                title="Reschedule"
-                              >
-                                <Clock size={20} />
-                              </button>
-                            )}
-                            {!isOverdue && (
-                              <button onClick={() => handleStatusChange(m.id, 'completed')} className="text-green-600 hover:text-green-900" title="Complete">
-                                <CheckCircle size={20} />
-                              </button>
-                            )}
+                            <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text">
+                              {m.meeting_link ? (
+                                <div className="relative group inline-block">
+                                  {m.status === 'completed' ? (
+                                    <span
+                                      className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-full shadow-sm text-white bg-gray-400 cursor-not-allowed"
+                                    >
+                                      Join Meeting
+                                    </span>
+                                  ) : (
+                                    <a
+                                      href={m.meeting_link}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-full shadow-sm text-white bg-primary-orange hover:bg-hover-orange focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-orange-border transition-colors"
+                                    >
+                                      Join Meeting
+                                    </a>
+                                  )}
+                                  <div className="absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 hidden group-hover:block z-10 w-max max-w-xs bg-sidebar text-white text-xs rounded py-1 px-2 shadow-lg">
+                                    {m.meeting_link}
+                                    <svg className="absolute text-primary-text h-2 w-full left-0 top-full" x="0px" y="0px" viewBox="0 0 255 255"><polygon className="fill-current" points="0,0 127.5,127.5 255,0" /></svg>
+                                  </div>
+                                </div>
+                              ) : (
+                                'N/A'
+                              )}
+                            </td>
+                            <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
+                              {m.status === 'completed' ? (
+                                Number(m.attended) === 1 ? (
+                                  <span className="text-green-600">attended</span>
+                                ) : (
+                                  <span className="text-red-600">missing</span>
+                                )
+                              ) : null}
+                            </td>
+                            <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
+                              {m.status === 'completed' && Number(m.attended) === 1 ? (
+                                <button
+                                  onClick={() => handleOpenFeedbackModal(m)}
+                                  disabled={fetchingFeedback === m.id}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-50 text-amber-700 border border-amber-200 rounded-md hover:bg-amber-100 transition-colors text-xs font-semibold shadow-sm disabled:opacity-50"
+                                  title="Give Feedback & Rating"
+                                >
+                                  {fetchingFeedback === m.id ? (
+                                    <svg className="animate-spin h-3.5 w-3.5 text-amber-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
+                                    </svg>
+                                  ) : (
+                                    <>
+                                      <Star size={14} className="fill-amber-400 text-amber-500" />
+                                      Feedback
+                                    </>
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="text-xs text-secondary-text italic">
+                                  {m.status !== 'completed' ? 'Available after KT' : 'Not eligible'}
+                                </span>
+                              )}
+                            </td>
                           </>
                         )}
-                      </td>
-                    )}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                        {user?.role === 'Delivery / Engagement Manager' && (
+                          <td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-text font-semibold text-primary-orange">
+                            {m.attendance_rate_percent !== undefined ? `${m.attendance_rate_percent}%` : 'N/A'}
+                          </td>
+                        )}
+                        <td className="px-6 py-4 whitespace-nowrap">
+                          <span className={`inline-flex items-center justify-center px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded-full border ${isOverdue ? 'bg-red-50 text-red-700 border-red-200' : m.status === 'completed' ? 'bg-green-50 text-green-700 border-green-200' : m.status === 'cancelled' ? 'bg-gray-50 text-gray-700 border-gray-200' : 'bg-input-background text-primary-orange border-primary-orange/20'}`}>
+                            {isOverdue ? 'Overdue' : m.status}
+                          </span>
+                        </td>
+                        {canManage && (
+                          <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2 flex justify-end items-center h-full">
+                            {m.status === 'completed' && (
+                              <button
+                                onClick={() => handleOpenIntelligenceModal(m)}
+                                disabled={fetchingIntelligence === m.id}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 transition-colors shadow-sm mr-2"
+                                title="View AI Meeting Intelligence & Download PDF"
+                              >
+                                {fetchingIntelligence === m.id ? (
+                                  <svg className="animate-spin h-3.5 w-3.5 text-purple-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
+                                  </svg>
+                                ) : (
+                                  <>
+                                    <FileText size={14} className="text-purple-600" />
+                                    <span>AI Report</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                            {(!isOverdue && (m.status === 'completed' || isMeetingToday(m.scheduled_at))) && (
+                              <button
+                                onClick={() => handleOpenAttendanceModal(m)}
+                                disabled={fetchingAttendees === m.id}
+                                className="text-primary-orange hover:text-hover-orange mr-4 inline-flex items-center"
+                                title="Attendance"
+                              >
+                                {fetchingAttendees === m.id ? (
+                                  <svg className="animate-spin h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
+                                  </svg>
+                                ) : (
+                                  <ClipboardList size={20} />
+                                )}
+                              </button>
+                            )}
+                            {m.status === 'scheduled' && (
+                              <>
+                                {notifiedId === m.id ? (
+                                  <span className="text-green-600 flex items-center mr-4 transition-all duration-300" title="Sent!">
+                                    <CheckCircle size={20} />
+                                  </span>
+                                ) : (
+                                  <button onClick={() => handleNotify(m.id)} className="text-primary-orange hover:text-hover-orange mr-4" title="Notify">
+                                    <Bell size={20} />
+                                  </button>
+                                )}
+                                {user?.role === 'Delivery / Engagement Manager' && (
+                                  <button
+                                    onClick={() => handleOpenRescheduleModal(m)}
+                                    className="text-amber-600 hover:text-amber-800 mr-4 inline-flex items-center"
+                                    title="Reschedule"
+                                  >
+                                    <Clock size={20} />
+                                  </button>
+                                )}
+                                {!isOverdue && (
+                                  <button onClick={() => handleStatusChange(m.id, 'completed')} className="text-green-600 hover:text-green-900" title="Complete">
+                                    <CheckCircle size={20} />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  }))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
       )}
       {(formData.plan_id && activeGlobalTab === 'SR') && (
         <div className="bg-light-background rounded-xl shadow-sm border border-gray-100 overflow-hidden">
@@ -2337,8 +2852,8 @@ const SchedulePage = () => {
                 {attendanceMeeting.status === 'completed'
                   ? 'View Attendance: '
                   : overdueOverrideMeetingId === attendanceMeeting.id
-                  ? 'Mark Past Attendance & Complete: '
-                  : 'Mark Attendance: '}
+                    ? 'Mark Past Attendance & Complete: '
+                    : 'Mark Attendance: '}
                 {attendanceMeeting.title}
               </h3>
               <button
@@ -2415,8 +2930,8 @@ const SchedulePage = () => {
                   {savingAttendance
                     ? 'Saving...'
                     : overdueOverrideMeetingId === attendanceMeeting.id
-                    ? 'Save Attendance & Mark Completed'
-                    : 'Save'}
+                      ? 'Save Attendance & Mark Completed'
+                      : 'Save'}
                 </button>
               )}
             </div>
@@ -2427,7 +2942,7 @@ const SchedulePage = () => {
       {/* ── Reschedule Modal ── */}
       {isRescheduleModalOpen && rescheduleTarget && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-light-background rounded-xl shadow-xl max-w-lg w-full flex flex-col border border-amber-200 overflow-hidden max-h-[90vh]">
+          <div className="bg-light-background rounded-xl shadow-xl max-w-xl w-full flex flex-col border border-amber-200 overflow-hidden max-h-[90vh]">
 
             {/* Header */}
             <div className="bg-gradient-to-r from-amber-600 to-orange-500 text-white px-6 py-4 flex justify-between items-center">
@@ -2436,7 +2951,7 @@ const SchedulePage = () => {
                 <h3 className="text-lg font-semibold">Reschedule Meeting</h3>
               </div>
               <button
-                onClick={() => { setIsRescheduleModalOpen(false); setRescheduleTarget(null); }}
+                onClick={() => { setIsRescheduleModalOpen(false); setRescheduleTarget(null); setRescheduleGivers([]); setRescheduleReceivers([]); }}
                 className="text-white hover:text-amber-100 text-xl font-bold leading-none"
               >
                 &times;
@@ -2444,7 +2959,7 @@ const SchedulePage = () => {
             </div>
 
             {/* Content */}
-            <div className="p-6 space-y-5 overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+            <div className="p-6 space-y-4 overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
               {/* Meeting Info Banner */}
               <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
                 <p className="text-xs font-semibold text-amber-700 uppercase tracking-wide mb-1">Meeting</p>
@@ -2475,39 +2990,101 @@ const SchedulePage = () => {
                 <span>
                   {resolveOverdueAsCompleted
                     ? 'You can now record past attendance and immediately mark this meeting as completed.'
-                    : 'All participants (Knowledge Giver & Receiver) will be auto-notified via email with the new time once you save.'}
+                    : 'All participants (Knowledge Giver & Receiver) will be auto-notified via email with the updated schedule and participants once you save.'}
                 </span>
               </div>
 
               {!resolveOverdueAsCompleted && (
                 <>
-                  {/* New Date picker */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      New Date <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="date"
-                      required
-                      className="w-full px-3 py-2 border border-amber-300 rounded-md focus:ring-2 focus:ring-amber-400 focus:border-amber-400 text-primary-text text-sm"
-                      value={rescheduleDate}
-                      onChange={(e) => setRescheduleDate(e.target.value)}
-                    />
+                  {/* Date and Time row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* New Date picker */}
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        New Date <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        className="w-full px-3 py-2 border border-amber-300 rounded-md focus:ring-2 focus:ring-amber-400 focus:border-amber-400 text-primary-text text-sm"
+                        value={rescheduleDate}
+                        onChange={(e) => setRescheduleDate(e.target.value)}
+                      />
+                    </div>
+
+                    {/* New time picker */}
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        New Time <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        id="reschedule-time-input"
+                        type="time"
+                        required
+                        className="w-full px-3 py-2 border border-amber-300 rounded-md focus:ring-2 focus:ring-amber-400 focus:border-amber-400 text-primary-text text-sm"
+                        value={rescheduleTime}
+                        onChange={(e) => setRescheduleTime(e.target.value)}
+                      />
+                    </div>
                   </div>
 
-                  {/* New time picker */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      New Time <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      id="reschedule-time-input"
-                      type="time"
-                      required
-                      className="w-full px-3 py-2 border border-amber-300 rounded-md focus:ring-2 focus:ring-amber-400 focus:border-amber-400 text-primary-text text-sm"
-                      value={rescheduleTime}
-                      onChange={(e) => setRescheduleTime(e.target.value)}
-                    />
+                  {/* Knowledge Giver & Receiver row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {/* Knowledge Giver(s) */}
+                    <div>
+                      <MultiSelectDropdown
+                        label={
+                          <span>
+                            Knowledge Giver(s) <span className="text-red-500">*</span>
+                          </span>
+                        }
+                        placeholder="Select Giver(s)..."
+                        options={knowledgeGivers}
+                        selected={rescheduleGivers}
+                        onChange={setRescheduleGivers}
+                        visibleCount={3}
+                      />
+                      {rescheduleGivers.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1.5 max-h-16 overflow-y-auto">
+                          {rescheduleGivers.map(id => {
+                            const g = knowledgeGivers.find(item => Number(item.id) === Number(id));
+                            return g ? (
+                              <span key={id} className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-900 border border-amber-200">
+                                {g.name}
+                              </span>
+                            ) : null;
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Knowledge Receiver(s) */}
+                    <div>
+                      <MultiSelectDropdown
+                        label={
+                          <span>
+                            Knowledge Receiver(s) <span className="text-red-500">*</span>
+                          </span>
+                        }
+                        placeholder="Select Receiver(s)..."
+                        options={stakeholders}
+                        selected={rescheduleReceivers}
+                        onChange={setRescheduleReceivers}
+                        visibleCount={3}
+                      />
+                      {rescheduleReceivers.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1.5 max-h-16 overflow-y-auto">
+                          {rescheduleReceivers.map(id => {
+                            const r = stakeholders.find(item => Number(item.id) === Number(id));
+                            return r ? (
+                              <span key={id} className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-orange-100 text-primary-orange border border-orange-200">
+                                {r.name}
+                              </span>
+                            ) : null;
+                          })}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Reason field */}
@@ -2515,7 +3092,7 @@ const SchedulePage = () => {
                     <label className="block text-sm font-medium text-gray-700 mb-1">Reason <span className="text-xs text-secondary-text">(optional — included in notification email)</span></label>
                     <textarea
                       id="reschedule-reason-input"
-                      rows={3}
+                      rows={2}
                       placeholder="e.g. Knowledge Giver is unavailable at the original time..."
                       className="w-full px-3 py-2 border border-light-border rounded-md focus:ring-2 focus:ring-amber-400 focus:border-amber-400 text-sm resize-none"
                       value={rescheduleReason}
@@ -2544,7 +3121,7 @@ const SchedulePage = () => {
             <div className="bg-amber-50 px-6 py-4 flex justify-end space-x-3 border-t border-amber-100">
               <button
                 type="button"
-                onClick={() => { setIsRescheduleModalOpen(false); setRescheduleTarget(null); setResolveOverdueAsCompleted(false); }}
+                onClick={() => { setIsRescheduleModalOpen(false); setRescheduleTarget(null); setRescheduleGivers([]); setRescheduleReceivers([]); setResolveOverdueAsCompleted(false); }}
                 className="px-4 py-2 border border-light-border rounded-md text-sm font-medium text-gray-700 hover:bg-input-background"
                 disabled={rescheduling}
               >
@@ -2568,7 +3145,7 @@ const SchedulePage = () => {
                   id="reschedule-save-btn"
                   type="button"
                   onClick={handleReschedule}
-                  disabled={rescheduling || !rescheduleTime}
+                  disabled={rescheduling || !rescheduleTime || !rescheduleDate || rescheduleGivers.length === 0 || rescheduleReceivers.length === 0}
                   className="inline-flex items-center px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:bg-amber-300 text-white rounded-md text-sm font-medium transition-colors"
                 >
                   {rescheduling ? (
@@ -2578,6 +3155,234 @@ const SchedulePage = () => {
                   )}
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── AI Meeting Intelligence & PDF Report Modal ── */}
+      {isIntelligenceModalOpen && selectedIntelligenceMeeting && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-3xl w-full flex flex-col border border-gray-200 overflow-hidden max-h-[90vh]">
+            {/* Header */}
+            <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white px-6 py-4 flex justify-between items-center shadow-sm">
+              <div className="flex items-center space-x-3">
+                <div className="p-2 bg-purple-500/20 rounded-lg border border-purple-400/30">
+                  <Bot size={22} className="text-purple-300" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-lg font-bold">AI Meeting Intelligence</h3>
+                    <span className="px-2 py-0.5 text-[10px] uppercase font-bold tracking-wider rounded bg-purple-500/30 text-purple-200 border border-purple-400/40">
+                      Automated
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-300">
+                    {selectedIntelligenceMeeting.title}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleDownloadPDF(selectedIntelligenceMeeting)}
+                  disabled={downloadingReportId === selectedIntelligenceMeeting.id}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-primary-orange hover:bg-hover-orange text-white text-xs font-semibold rounded-md shadow transition-colors disabled:opacity-50"
+                  title="Download Publication PDF Report"
+                >
+                  {downloadingReportId === selectedIntelligenceMeeting.id ? (
+                    <>
+                      <svg className="animate-spin h-3.5 w-3.5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
+                      </svg>
+                      <span>Downloading...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download size={14} />
+                      <span>Download PDF</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  onClick={() => { setIsIntelligenceModalOpen(false); setSelectedIntelligence(null); setSelectedIntelligenceMeeting(null); }}
+                  className="text-gray-400 hover:text-white text-2xl font-bold leading-none p-1 rounded-md hover:bg-white/10"
+                >
+                  &times;
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body with Scrollable Area */}
+            <div className="overflow-y-auto p-6 space-y-6 max-h-[calc(90vh-140px)] bg-slate-50/50">
+              {/* KPI Scorecard */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-sm text-center">
+                  <p className="text-xs text-slate-500 font-medium">Session Duration</p>
+                  <p className="text-lg font-bold text-slate-800">
+                    {selectedIntelligence?.total_duration_seconds ? `${Math.round(selectedIntelligence.total_duration_seconds / 60)} mins` : 'Completed'}
+                  </p>
+                </div>
+                <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-sm text-center">
+                  <p className="text-xs text-slate-500 font-medium">Total Attendees</p>
+                  <p className="text-lg font-bold text-slate-800">
+                    {selectedIntelligence?.total_speakers || 1}
+                  </p>
+                </div>
+                <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-sm text-center">
+                  <p className="text-xs text-slate-500 font-medium">Questions Tracked</p>
+                  <p className="text-lg font-bold text-teal-600">
+                    {selectedIntelligence?.questions?.length || 0}
+                  </p>
+                </div>
+                <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-sm text-center">
+                  <p className="text-xs text-slate-500 font-medium">Action Items</p>
+                  <p className="text-lg font-bold text-indigo-600">
+                    {selectedIntelligence?.action_items?.length || 0}
+                  </p>
+                </div>
+              </div>
+
+              {/* Executive Summary */}
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                <div className="flex items-center gap-2 mb-2 text-slate-800 font-bold text-sm">
+                  <Sparkles size={16} className="text-amber-500" />
+                  <span>Executive Summary</span>
+                </div>
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  {selectedIntelligence?.executive_summary || "Knowledge Transfer session was completed and verified by the AI Meeting Agent."}
+                </p>
+              </div>
+
+              {/* Action Items */}
+              {selectedIntelligence?.action_items && selectedIntelligence.action_items.length > 0 && (
+                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                  <div className="flex items-center gap-2 mb-3 text-slate-800 font-bold text-sm">
+                    <CheckSquare size={16} className="text-indigo-600" />
+                    <span>Action Items & Deliverables ({selectedIntelligence.action_items.length})</span>
+                  </div>
+                  <div className="space-y-2">
+                    {selectedIntelligence.action_items.map((item, idx) => (
+                      <div key={idx} className="p-2.5 rounded-lg bg-indigo-50/50 border border-indigo-100 flex justify-between items-start gap-3">
+                        <div className="flex-1">
+                          <p className="text-xs font-semibold text-slate-800">{item.task}</p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Assigned to: <span className="font-medium text-slate-700">{item.owner || "Unassigned"}</span>
+                          </p>
+                        </div>
+                        {item.deadline && (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                            Due: {item.deadline}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Q&A Discussions */}
+              {selectedIntelligence?.questions && selectedIntelligence.questions.length > 0 && (
+                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                  <div className="flex items-center gap-2 mb-3 text-slate-800 font-bold text-sm">
+                    <HelpCircle size={16} className="text-teal-600" />
+                    <span>Technical Q&A Discussions ({selectedIntelligence.questions.length})</span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {selectedIntelligence.questions.map((q, idx) => (
+                      <div key={idx} className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                        <div className="flex justify-between items-start gap-2 mb-1.5">
+                          <p className="text-xs font-bold text-slate-800">Q: {q.question}</p>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${q.is_answered ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                            {q.is_answered ? 'Answered' : 'Unanswered'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600">
+                          <span className="font-semibold text-slate-700">{q.answered_by || 'Response'}:</span> {q.answer || "No direct answer recorded in session."}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Decisions */}
+              {selectedIntelligence?.decisions && selectedIntelligence.decisions.length > 0 && (
+                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                  <div className="flex items-center gap-2 mb-2 text-slate-800 font-bold text-sm">
+                    <ShieldCheck size={16} className="text-green-600" />
+                    <span>Agreed Decisions ({selectedIntelligence.decisions.length})</span>
+                  </div>
+                  <ul className="list-disc list-inside space-y-1 text-xs text-slate-700">
+                    {selectedIntelligence.decisions.map((dec, idx) => (
+                      <li key={idx} className="leading-relaxed">{dec}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Full Meeting Conversation Transcript */}
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center gap-2 text-slate-800 font-bold text-sm">
+                    <MessageSquare size={16} className="text-blue-600" />
+                    <span>Meeting Conversation Transcript {selectedIntelligence?.transcripts?.length ? `(${selectedIntelligence.transcripts.length})` : ''}</span>
+                  </div>
+                  {selectedIntelligence?.transcripts?.length > 0 && (
+                    <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                      Verbatim AI Capture
+                    </span>
+                  )}
+                </div>
+
+                {selectedIntelligence?.transcripts && selectedIntelligence.transcripts.length > 0 ? (
+                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-2 divide-y divide-slate-100">
+                    {selectedIntelligence.transcripts.map((t, idx) => (
+                      <div key={idx} className="pt-2.5 first:pt-0">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
+                            {t.speaker_name || "Participant"}
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {t.start_seconds !== undefined && t.start_seconds !== null ? `[${formatSecondsToTime(t.start_seconds)}]` : ''}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-700 leading-relaxed pl-1">
+                          {t.text}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs text-slate-500 italic">
+                    Full audio transcript was not captured for this session (live captions were inactive or unavailable during the call). Executive summary and decisions were compiled from meeting context.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="bg-slate-100 border-t border-slate-200 px-6 py-3 flex justify-between items-center">
+              <span className="text-xs text-slate-500 font-medium">
+                PwC AI Meeting Intelligence Facilitator
+              </span>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => handleDownloadPDF(selectedIntelligenceMeeting)}
+                  disabled={downloadingReportId === selectedIntelligenceMeeting.id}
+                  className="px-4 py-1.5 bg-primary-orange hover:bg-hover-orange text-white text-xs font-semibold rounded-md shadow transition-colors flex items-center gap-1.5"
+                >
+                  <Download size={14} />
+                  <span>Download PDF Report</span>
+                </button>
+                <button
+                  onClick={() => { setIsIntelligenceModalOpen(false); setSelectedIntelligence(null); setSelectedIntelligenceMeeting(null); }}
+                  className="px-4 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-md transition-colors"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2755,11 +3560,10 @@ const SchedulePage = () => {
               <button
                 type="button"
                 onClick={() => setJiraActiveTab('connect')}
-                className={`py-3 text-sm font-semibold border-b-2 transition-colors flex items-center space-x-2 ${
-                  jiraActiveTab === 'connect'
+                className={`py-3 text-sm font-semibold border-b-2 transition-colors flex items-center space-x-2 ${jiraActiveTab === 'connect'
                     ? 'border-primary-orange text-primary-orange'
                     : 'border-transparent text-gray-500 hover:text-gray-700 cursor-pointer'
-                }`}
+                  }`}
               >
                 <ShieldCheck className="w-4 h-4" />
                 <span>1. Connect Account</span>
@@ -2768,11 +3572,10 @@ const SchedulePage = () => {
                 type="button"
                 onClick={() => setJiraActiveTab('tickets')}
                 disabled={!isJiraConnected}
-                className={`py-3 text-sm font-semibold border-b-2 transition-colors flex items-center space-x-2 ${
-                  jiraActiveTab === 'tickets'
+                className={`py-3 text-sm font-semibold border-b-2 transition-colors flex items-center space-x-2 ${jiraActiveTab === 'tickets'
                     ? 'border-primary-orange text-primary-orange'
                     : `border-transparent ${!isJiraConnected ? 'text-gray-400 cursor-not-allowed' : 'text-gray-500 hover:text-gray-700 cursor-pointer'}`
-                }`}
+                  }`}
               >
                 <Layers className="w-4 h-4" />
                 <span>2. Fetch & Import Tickets</span>
@@ -2852,10 +3655,10 @@ const SchedulePage = () => {
                   {jiraUser && (
                     <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center space-x-3">
                       {jiraUser.avatarUrl && !jiraUser.avatarError ? (
-                        <img 
-                          src={jiraUser.avatarUrl} 
-                          alt="Avatar" 
-                          className="w-10 h-10 rounded-full bg-white object-cover" 
+                        <img
+                          src={jiraUser.avatarUrl}
+                          alt="Avatar"
+                          className="w-10 h-10 rounded-full bg-white object-cover"
                           onError={() => setJiraUser(prev => ({ ...prev, avatarError: true }))}
                         />
                       ) : (
@@ -3029,9 +3832,8 @@ const SchedulePage = () => {
                               return (
                                 <div
                                   key={ticket.key}
-                                  className={`p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-orange-50/60 transition-colors cursor-pointer ${
-                                    isSelected ? 'bg-orange-50/80 border-l-4 border-primary-orange' : ''
-                                  }`}
+                                  className={`p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-orange-50/60 transition-colors cursor-pointer ${isSelected ? 'bg-orange-50/80 border-l-4 border-primary-orange' : ''
+                                    }`}
                                   onClick={() => {
                                     if (isSelected) {
                                       setSelectedTicketKeys(selectedTicketKeys.filter((k) => k !== ticket.key));
@@ -3045,7 +3847,7 @@ const SchedulePage = () => {
                                       type="checkbox"
                                       className="mt-1 rounded text-primary-orange focus:ring-orange-border"
                                       checked={isSelected}
-                                      onChange={() => {}}
+                                      onChange={() => { }}
                                     />
                                     <div className="min-w-0 space-y-1">
                                       <div className="flex items-center space-x-2 flex-wrap gap-y-1">
@@ -3082,11 +3884,10 @@ const SchedulePage = () => {
                                     <span className="px-2 py-0.5 bg-amber-50 text-amber-800 rounded border border-amber-200 font-medium">
                                       {ticket.priority}
                                     </span>
-                                    <span className={`px-2.5 py-1 font-semibold rounded-full text-xs ${
-                                      ticket.status === 'Done' || ticket.status === 'Resolved' || ticket.statusCategory === 'Done'
+                                    <span className={`px-2.5 py-1 font-semibold rounded-full text-xs ${ticket.status === 'Done' || ticket.status === 'Resolved' || ticket.statusCategory === 'Done'
                                         ? 'bg-green-100 text-green-800 border border-green-200'
                                         : 'bg-blue-50 text-blue-800 border border-blue-200'
-                                    }`}>
+                                      }`}>
                                       {ticket.status}
                                     </span>
                                   </div>
